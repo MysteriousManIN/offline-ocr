@@ -6,8 +6,10 @@ cd "$(dirname "$0")/.."
 PROFILE="${1:-t4}"
 BACKEND="${2:-auto}"
 
+PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
 sudo apt-get update
-sudo apt-get install -y build-essential cmake git python3-venv libreoffice
+sudo apt-get install -y build-essential cmake git python3-venv "python${PY_VER}-venv" libreoffice || \
+  sudo apt-get install -y build-essential cmake git python3-venv libreoffice
 
 CUDA=OFF
 if [ "$BACKEND" = "cuda" ] || { [ "$BACKEND" = "auto" ] && command -v nvcc >/dev/null 2>&1; }; then
@@ -23,9 +25,17 @@ if [ ! -x src/runtime/bin/llama/llama-server ]; then
   cp -a src/runtime/bin/llama.cpp/build/bin/* src/runtime/bin/llama/
 fi
 
-python3 -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements.txt
+if [ ! -x .venv/bin/python ] || [ ! -x .venv/bin/pip ]; then
+  rm -rf .venv
+  if ! python3 -m venv .venv 2>/dev/null || [ ! -x .venv/bin/pip ]; then
+    rm -rf .venv
+    python3 -m venv --without-pip .venv
+    curl -fsSL https://bootstrap.pypa.io/get-pip.py | .venv/bin/python
+  fi
+fi
+
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt
 
 if [ ! -f .env ]; then
   sed -e 's/^APP_PLATFORM=.*/APP_PLATFORM=linux/' \
