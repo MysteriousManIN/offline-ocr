@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html class="light" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+  <title>Offline OCR — Local Document Extraction</title>
+  <link href="/static/vendor/fonts.css" rel="stylesheet" />
+  <link href="/static/vendor/icons.css" rel="stylesheet" />
+  <script src="/static/vendor/tailwind.js"></script>
+  <script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-background": "#131b2e",
+            "on-error": "#ffffff",
+            "surface-bright": "#faf8ff",
+            "primary": "#3525cd",
+            "on-primary-fixed-variant": "#3323cc",
+            "on-secondary-fixed-variant": "#005236",
+            "secondary-fixed-dim": "#4edea3",
+            "secondary-fixed": "#6ffbbe",
+            "surface-tint": "#4d44e3",
+            "on-primary": "#ffffff",
+            "surface-container": "#eaedff",
+            "on-secondary-fixed": "#002113",
+            "secondary-container": "#6cf8bb",
+            "tertiary": "#684000",
+            "on-tertiary-fixed-variant": "#653e00",
+            "inverse-primary": "#c3c0ff",
+            "on-error-container": "#93000a",
+            "surface-variant": "#dae2fd",
+            "primary-fixed": "#e2dfff",
+            "on-secondary": "#ffffff",
+            "tertiary-fixed-dim": "#ffb95f",
+            "inverse-on-surface": "#eef0ff",
+            "on-tertiary-container": "#ffd4a4",
+            "primary-fixed-dim": "#c3c0ff",
+            "error": "#ba1a1a",
+            "on-primary-fixed": "#0f0069",
+            "on-surface": "#131b2e",
+            "secondary": "#006c49",
+            "on-tertiary-fixed": "#2a1700",
+            "surface-container-low": "#f2f3ff",
+            "surface-container-high": "#e2e7ff",
+            "surface-container-highest": "#dae2fd",
+            "on-secondary-container": "#00714d",
+            "tertiary-container": "#885500",
+            "tertiary-fixed": "#ffddb8",
+            "surface-dim": "#d2d9f4",
+            "inverse-surface": "#283044",
+            "outline-variant": "#c7c4d8",
+            "on-tertiary": "#ffffff",
+            "outline": "#777587",
+            "primary-container": "#4f46e5",
+            "surface-container-lowest": "#ffffff",
+            "error-container": "#ffdad6",
+            "on-surface-variant": "#464555",
+            "on-primary-container": "#dad7ff",
+            "surface": "#faf8ff",
+            "background": "#faf8ff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "space-xs": "0.25rem",
+            "space-md": "1rem",
+            "space-sm": "0.5rem",
+            "space-lg": "1.5rem",
+            "space-xl": "2rem",
+            "margin": "1.5rem",
+            "gutter": "1rem"
+          },
+          "fontFamily": {
+            "body-md": ["Inter"],
+            "headline-sm": ["Inter"],
+            "headline-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "body-lg": ["Inter"],
+            "code-sm": ["JetBrains Mono"],
+            "code-md": ["JetBrains Mono"],
+            "label-md": ["Inter"],
+            "title-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "headline-lg-mobile": ["Inter"]
+          },
+          "fontSize": {
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "headline-sm": ["18px", { "lineHeight": "26px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "headline-lg": ["36px", { "lineHeight": "44px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+            "code-sm": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "code-md": ["13px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
+            "title-md": ["15px", { "lineHeight": "22px", "fontWeight": "600" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "headline-lg-mobile": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "600" }]
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      font-size: 18px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body-md text-body-md antialiased min-h-screen flex flex-col">
+  <!-- Top Header Bar -->
+  <header class="sticky top-0 z-30 w-full bg-surface-container-lowest border-b border-outline-variant">
+    <div class="flex justify-between items-center w-full px-6 max-w-7xl mx-auto h-16">
+      <div class="flex items-center gap-4">
+        <div class="flex items-center gap-3">
+          <div class="w-8 h-8 rounded-lg bg-primary-fixed flex items-center justify-center border border-outline-variant">
+            <span class="material-symbols-outlined text-primary text-[18px]">document_scanner</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline-sm text-headline-sm text-on-surface tracking-tight leading-none font-bold">Offline OCR</span>
+            <span class="hidden sm:inline font-label-md text-label-md text-on-surface-variant mt-0.5">Local Document Extraction</span>
+          </div>
+        </div>
+        <div class="hidden md:flex items-center gap-2 pl-3 border-l border-outline-variant">
+          <span id="ocr-status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant font-label-md text-label-md">
+            <span class="w-1.5 h-1.5 rounded-full bg-outline"></span>
+            OCR Server
+          </span>
+          <span id="llm-status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant font-label-md text-label-md">
+            <span class="w-1.5 h-1.5 rounded-full bg-outline"></span>
+            LLM Server
+          </span>
+        </div>
+      </div>
+
+      <nav aria-label="Primary Navigation" class="flex items-center gap-6">
+        <button id="nav-workspace" type="button" data-view="workspace" class="nav-link text-primary font-bold border-b-2 border-primary pb-1 font-label-md text-label-md transition-colors duration-150">Workspace</button>
+        <button id="nav-api" type="button" data-view="api" class="nav-link text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface px-2 py-1 rounded-lg font-label-md text-label-md transition-colors duration-150">Use Via API</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Workspace View -->
+  <main id="view-workspace" class="flex-1 w-full max-w-7xl mx-auto px-6 py-6">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter items-start">
+      <!-- Left Column: Input Panel -->
+      <section class="lg:col-span-5 bg-surface-container-lowest border border-outline-variant rounded-xl p-5 flex flex-col gap-5">
+        <!-- Drag & Drop Upload Zone -->
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <label class="font-title-md text-title-md text-on-surface">Source Documents</label>
+            <span id="file-count" class="font-code-sm text-code-sm text-on-surface-variant">0 files queued</span>
+          </div>
+          <div id="drop-zone" role="button" tabindex="0" class="border border-dashed border-outline rounded-xl bg-surface-container-low/60 hover:bg-surface-container-low transition-colors duration-150 p-5 text-center cursor-pointer">
+            <div class="flex flex-col items-center gap-2">
+              <div class="w-9 h-9 rounded-lg bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-primary">
+                <span class="material-symbols-outlined">upload_file</span>
+              </div>
+              <p class="font-body-md text-body-md text-on-surface font-medium">Drop files here or <span class="text-primary underline underline-offset-2">browse</span></p>
+              <p class="font-code-sm text-code-sm text-on-surface-variant">PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD</p>
+            </div>
+            <input id="file-input" type="file" multiple hidden />
+          </div>
+          <ul id="file-list" class="hidden mt-3 border border-outline-variant rounded-xl divide-y divide-outline-variant bg-surface-container-lowest"></ul>
+        </div>
+
+        <!-- Extraction Prompt -->
+        <div>
+          <label class="block font-title-md text-title-md text-on-surface mb-2" for="extraction-prompt">Extraction Prompt</label>
+          <textarea id="extraction-prompt" rows="4" placeholder="Extract invoice number, date, total, and line items table (leave empty for text extraction only)" class="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-outline focus:border-primary-container focus:ring-2 focus:ring-primary-container/20 focus:outline-none resize-y"></textarea>
+        </div>
+
+        <!-- Output Format Selector Pills -->
+        <div>
+          <span class="block font-label-md text-label-md text-on-surface-variant mb-2">Output Format</span>
+          <div id="format-pills" class="flex flex-wrap gap-1.5">
+            <button type="button" data-format="auto" class="format-pill px-3 py-1.5 rounded-lg border border-primary-container bg-primary-container text-on-primary font-code-sm text-code-sm transition-colors">auto</button>
+            <button type="button" data-format="markdown" class="format-pill px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-code-sm text-code-sm hover:bg-surface-container-low transition-colors">markdown</button>
+            <button type="button" data-format="text" class="format-pill px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-code-sm text-code-sm hover:bg-surface-container-low transition-colors">text</button>
+            <button type="button" data-format="json" class="format-pill px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-code-sm text-code-sm hover:bg-surface-container-low transition-colors">json</button>
+            <button type="button" data-format="csv" class="format-pill px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-code-sm text-code-sm hover:bg-surface-container-low transition-colors">csv</button>
+          </div>
+        </div>
+
+        <!-- OCR Mode Segmented Control -->
+        <div>
+          <span class="block font-label-md text-label-md text-on-surface-variant mb-2">OCR Mode</span>
+          <div id="ocr-mode-group" class="grid grid-cols-3 p-1 rounded-lg bg-surface-container-low border border-outline-variant">
+            <button type="button" data-mode="auto" class="ocr-mode-btn py-1.5 rounded-lg bg-surface-container-lowest text-on-surface font-code-sm text-code-sm border border-outline-variant transition-colors">auto</button>
+            <button type="button" data-mode="force" class="ocr-mode-btn py-1.5 rounded-lg text-on-surface-variant font-code-sm text-code-sm border border-transparent hover:text-on-surface transition-colors">force</button>
+            <button type="button" data-mode="off" class="ocr-mode-btn py-1.5 rounded-lg text-on-surface-variant font-code-sm text-code-sm border border-transparent hover:text-on-surface transition-colors">off</button>
+          </div>
+        </div>
+
+        <!-- Visual Mode Toggle -->
+        <div class="flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low/60 border border-outline-variant">
+          <div class="flex items-center gap-2.5">
+            <span class="material-symbols-outlined text-on-surface-variant">document_scanner</span>
+            <label class="font-body-sm text-body-sm text-on-surface cursor-pointer" for="visual-mode-toggle">Visual mode (signatures, stamps, charts)</label>
+          </div>
+          <button id="visual-mode-toggle" type="button" role="switch" aria-checked="false" class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border border-outline-variant bg-surface-container-highest transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container/30">
+            <span class="pointer-events-none inline-block h-4 w-4 translate-x-0.5 translate-y-0.5 rounded-full bg-surface-container-lowest border border-outline-variant transition-transform duration-150"></span>
+          </button>
+        </div>
+
+        <!-- Primary Extract Button -->
+        <button id="extract-btn" type="button" class="w-full py-2.5 px-4 rounded-lg bg-primary-container hover:bg-primary disabled:opacity-60 text-on-primary font-title-md text-title-md flex items-center justify-center gap-2 transition-colors duration-150">
+          <span class="material-symbols-outlined">bolt</span>
+          <span id="extract-btn-label">Extract</span>
+        </button>
+      </section>
+
+      <!-- Right Column: Output Panel -->
+      <section class="lg:col-span-7 flex flex-col gap-4">
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col">
+          <!-- Output Tabs Header -->
+          <div class="flex items-center justify-between px-4 border-b border-outline-variant bg-surface-container-low/50">
+            <div class="flex items-center gap-6" role="tablist">
+              <button type="button" role="tab" aria-selected="true" data-tab="result" class="output-tab py-3 font-label-md text-label-md text-primary font-bold border-b-2 border-primary">Result</button>
+              <button type="button" role="tab" aria-selected="false" data-tab="extracted" class="output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent">Extracted Text</button>
+              <button type="button" role="tab" aria-selected="false" data-tab="downloads" class="output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent">Downloads</button>
+            </div>
+            <button id="copy-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low font-label-md text-label-md text-on-surface transition-colors">
+              <span class="material-symbols-outlined">content_copy</span>
+              <span id="copy-label">Copy</span>
+            </button>
+          </div>
+
+          <!-- Tab Content: Result -->
+          <div id="tab-result" class="tab-panel p-5 overflow-x-auto min-h-[360px]">
+            <div id="result-empty" class="h-[320px] flex flex-col items-center justify-center text-center text-outline gap-2">
+              <span class="material-symbols-outlined text-[28px]">article</span>
+              <p class="font-body-md text-body-md">Upload documents and click <strong class="text-on-surface">Extract</strong> to view results.</p>
+            </div>
+            <pre id="result-output" class="hidden font-code-md text-code-md text-on-surface leading-relaxed whitespace-pre-wrap break-words"></pre>
+          </div>
+
+          <!-- Tab Content: Extracted Text -->
+          <div id="tab-extracted" class="tab-panel hidden p-5 overflow-x-auto min-h-[360px]">
+            <div id="extracted-empty" class="h-[320px] flex flex-col items-center justify-center text-center text-outline gap-2">
+              <span class="material-symbols-outlined text-[28px]">text_snippet</span>
+              <p class="font-body-md text-body-md">Raw extracted document text will appear here.</p>
+            </div>
+            <pre id="extracted-output" class="hidden font-code-md text-code-md text-on-surface-variant leading-relaxed whitespace-pre-wrap break-words"></pre>
+          </div>
+
+          <!-- Tab Content: Downloads -->
+          <div id="tab-downloads" class="tab-panel hidden p-5 min-h-[360px]">
+            <p class="font-body-sm text-body-sm text-on-surface-variant mb-3">Generated artifacts from the latest local extraction run:</p>
+            <div id="downloads-tab-list" class="border border-outline-variant rounded-xl divide-y divide-outline-variant">
+              <div class="px-4 py-6 text-center font-body-sm text-body-sm text-outline">No files generated yet.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Downloads Bar -->
+        <div id="downloads-bar" class="hidden bg-surface-container-lowest border border-outline-variant rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <span class="font-title-md text-title-md text-on-surface">Downloads</span>
+            <span id="downloads-count" class="font-code-sm text-code-sm text-on-surface-variant"></span>
+          </div>
+          <div id="downloads-bar-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Subtle Status Banner -->
+        <div id="status-banner" class="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-secondary-container/25 border border-secondary-fixed-dim text-on-secondary-fixed-variant font-body-sm text-body-sm">
+          <span id="status-icon" class="material-symbols-outlined text-secondary">verified_user</span>
+          <span id="status-text">Ready · All processing stays on your machine</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Use Via API View -->
+  <main id="view-api" class="hidden flex-1 w-full max-w-4xl mx-auto px-6 py-10 space-y-8">
+    <section class="space-y-2">
+      <h1 class="font-headline-md text-headline-md text-on-surface">Use Via API</h1>
+      <p class="font-body-md text-body-md text-on-surface-variant">
+        Send documents directly to your local HTTP extraction endpoint for automated OCR and structured prompt-based parsing without cloud dependencies.
+      </p>
+    </section>
+
+    <section aria-labelledby="curl-heading" class="space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 id="curl-heading" class="font-title-md text-title-md text-on-surface">cURL Request</h2>
+        <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2.5 py-1 rounded-lg">
+          POST http://127.0.0.1:8000/extract
+        </span>
+      </div>
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+        <div class="bg-surface-container-low border-b border-outline-variant px-4 py-2.5 flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-on-surface-variant text-[16px]">terminal</span>
+            <span class="font-label-md text-label-md text-on-surface-variant">cURL</span>
+          </div>
+          <button id="copy-curl-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-label-md text-label-md hover:bg-surface-container transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container focus:ring-offset-2">
+            <span id="copy-curl-icon" class="material-symbols-outlined text-[15px] text-on-surface-variant">content_copy</span>
+            <span id="copy-curl-label">Copy</span>
+          </button>
+        </div>
+        <div class="p-5 overflow-x-auto bg-surface-container-lowest">
+          <pre id="curl-code" class="font-code-md text-code-md text-on-surface whitespace-pre">curl -X POST http://127.0.0.1:8000/extract \
+  -H "X-API-Key: your-optional-key" \
+  -F "files=@invoice.pdf" \
+  -F "prompt=Extract invoice number, date, and total" \
+  -F "output_format=json" \
+  -F "ocr_mode=auto" \
+  -F "visual=false"</pre>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="params-heading" class="space-y-3">
+      <h2 id="params-heading" class="font-title-md text-title-md text-on-surface">Parameter Reference</h2>
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-surface-container-low border-b border-outline-variant">
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant" scope="col">Parameter</th>
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant" scope="col">Type</th>
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant" scope="col">Required / Default</th>
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant" scope="col">Description</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-outline-variant">
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">files</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">multipart file list</td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-label-md text-label-md text-error bg-error-container/60 px-2 py-0.5 rounded-lg">Required</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  One or more documents to process (PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD).
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">prompt</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">string</td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  Extraction instructions. Leave empty for raw text extraction only.
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">output_format</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant">
+                  enum (<code class="text-on-surface">auto | markdown | text | json | csv</code>)
+                </td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: auto</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  Desired format for the structured extraction output.
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">ocr_mode</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant">
+                  enum (<code class="text-on-surface">auto | force | off</code>)
+                </td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: auto</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  Controls whether OCR is applied automatically, forced on all pages, or disabled.
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">visual</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">boolean</td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: false</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  Enable visual mode to interpret signatures, stamps, and charts.
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">X-API-Key</code>
+                  <span class="font-label-md text-label-md text-on-surface-variant ml-1">(Header)</span>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">string</td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  Optional authentication header if local API key protection is enabled.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      files: [],
+      output_format: "auto",
+      ocr_mode: "auto",
+      visual: false,
+      activeTab: "result",
+      answer: "",
+      extracted: "",
+    };
+
+    // Navigation between Workspace and Use Via API
+    document.querySelectorAll(".nav-link").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const view = btn.dataset.view;
+        document.getElementById("view-workspace").classList.toggle("hidden", view !== "workspace");
+        document.getElementById("view-api").classList.toggle("hidden", view !== "api");
+        document.querySelectorAll(".nav-link").forEach(el => {
+          const active = el.dataset.view === view;
+          el.className = active
+            ? "nav-link text-primary font-bold border-b-2 border-primary pb-1 font-label-md text-label-md transition-colors duration-150"
+            : "nav-link text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface px-2 py-1 rounded-lg font-label-md text-label-md transition-colors duration-150";
+        });
+      });
+    });
+
+    // Output Format Pills
+    document.querySelectorAll(".format-pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.output_format = btn.dataset.format;
+        document.querySelectorAll(".format-pill").forEach(b => {
+          b.className = b === btn
+            ? "format-pill px-3 py-1.5 rounded-lg border border-primary-container bg-primary-container text-on-primary font-code-sm text-code-sm transition-colors"
+            : "format-pill px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest text-on-surface font-code-sm text-code-sm hover:bg-surface-container-low transition-colors";
+        });
+      });
+    });
+
+    // OCR Mode Segmented Control
+    document.querySelectorAll(".ocr-mode-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.ocr_mode = btn.dataset.mode;
+        document.querySelectorAll(".ocr-mode-btn").forEach(b => {
+          b.className = b === btn
+            ? "ocr-mode-btn py-1.5 rounded-lg bg-surface-container-lowest text-on-surface font-code-sm text-code-sm border border-outline-variant transition-colors"
+            : "ocr-mode-btn py-1.5 rounded-lg text-on-surface-variant font-code-sm text-code-sm border border-transparent hover:text-on-surface transition-colors";
+        });
+      });
+    });
+
+    // Visual Mode Toggle
+    const toggleBtn = document.getElementById("visual-mode-toggle");
+    toggleBtn.addEventListener("click", () => {
+      state.visual = !state.visual;
+      toggleBtn.setAttribute("aria-checked", String(state.visual));
+      const knob = toggleBtn.querySelector("span");
+      toggleBtn.classList.toggle("bg-surface-container-highest", !state.visual);
+      toggleBtn.classList.toggle("bg-primary-container", state.visual);
+      knob.classList.toggle("translate-x-0.5", !state.visual);
+      knob.classList.toggle("translate-x-4", state.visual);
+    });
+
+    // Output Tabs
+    document.querySelectorAll(".output-tab").forEach(tab => {
+      tab.addEventListener("click", () => {
+        const target = tab.dataset.tab;
+        state.activeTab = target;
+        document.querySelectorAll(".output-tab").forEach(t => {
+          const active = t === tab;
+          t.setAttribute("aria-selected", String(active));
+          t.className = active
+            ? "output-tab py-3 font-label-md text-label-md text-primary font-bold border-b-2 border-primary"
+            : "output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent";
+        });
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+        document.getElementById("tab-" + target).classList.remove("hidden");
+      });
+    });
+
+    // File Upload & Queue
+    const dropZone = document.getElementById("drop-zone");
+    const fileInput = document.getElementById("file-input");
+    const fileListEl = document.getElementById("file-list");
+    const fileCountEl = document.getElementById("file-count");
+    const formatSize = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+
+    function renderFiles() {
+      fileCountEl.textContent = `${state.files.length} file${state.files.length === 1 ? "" : "s"} queued`;
+      fileListEl.innerHTML = "";
+      fileListEl.classList.toggle("hidden", state.files.length === 0);
+      state.files.forEach((f, idx) => {
+        const li = document.createElement("li");
+        li.className = "flex items-center justify-between px-3.5 py-2.5";
+        const isImg = /\.(png|jpe?g|bmp|tiff?|webp|gif)$/i.test(f.name);
+        li.innerHTML = `
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="material-symbols-outlined text-primary">${isImg ? "image" : "description"}</span>
+            <span class="font-code-sm text-code-sm text-on-surface truncate"></span>
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <span class="font-code-sm text-code-sm text-on-surface-variant">${formatSize(f.size)}</span>
+            <button type="button" class="remove-file text-on-surface-variant hover:text-error transition-colors" aria-label="Remove file">
+              <span class="material-symbols-outlined">close</span>
+            </button>
+          </div>`;
+        li.querySelector(".truncate").textContent = f.name;
+        li.querySelector(".remove-file").addEventListener("click", () => {
+          state.files.splice(idx, 1);
+          renderFiles();
+        });
+        fileListEl.appendChild(li);
+      });
+    }
+
+    function addFiles(newFiles) {
+      for (const f of newFiles) state.files.push(f);
+      renderFiles();
+    }
+
+    dropZone.addEventListener("click", () => fileInput.click());
+    dropZone.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+    fileInput.addEventListener("change", () => { addFiles(fileInput.files); fileInput.value = ""; });
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("border-primary", "bg-surface-container-low"); });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("border-primary", "bg-surface-container-low"));
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.classList.remove("border-primary", "bg-surface-container-low");
+      addFiles(e.dataTransfer.files);
+    });
+
+    // Live Server Status Polling
+    function setBadge(el, online, label) {
+      el.className = online
+        ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/30 border border-secondary-fixed-dim text-on-secondary-fixed-variant font-label-md text-label-md"
+        : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant font-label-md text-label-md";
+      el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${online ? "bg-secondary" : "bg-outline"}"></span>${label}`;
+    }
+
+    async function refreshHealth() {
+      try {
+        const r = await fetch("/health");
+        if (!r.ok) return;
+        const data = await r.json();
+        setBadge(document.getElementById("ocr-status"), !!data.ocr_server, "OCR Server");
+        setBadge(document.getElementById("llm-status"), !!data.llm_server, "LLM Server");
+      } catch (_) {}
+    }
+    refreshHealth();
+    setInterval(refreshHealth, 10000);
+
+    // Status Banner helper
+    function setBanner(kind, icon, msg) {
+      const banner = document.getElementById("status-banner");
+      const styles = {
+        ok: "flex items-center gap-2.5 px-4 py-3 rounded-xl bg-secondary-container/25 border border-secondary-fixed-dim text-on-secondary-fixed-variant font-body-sm text-body-sm",
+        warn: "flex items-center gap-2.5 px-4 py-3 rounded-xl bg-tertiary-fixed/40 border border-tertiary-fixed-dim text-tertiary font-body-sm text-body-sm",
+        err: "flex items-center gap-2.5 px-4 py-3 rounded-xl bg-error-container/60 border border-error/30 text-on-error-container font-body-sm text-body-sm",
+      };
+      banner.className = styles[kind] || styles.ok;
+      document.getElementById("status-icon").textContent = icon;
+      document.getElementById("status-text").textContent = msg;
+    }
+
+    // Extract Action
+    const extractBtn = document.getElementById("extract-btn");
+    const extractLabel = document.getElementById("extract-btn-label");
+    extractBtn.addEventListener("click", async () => {
+      if (!state.files.length) {
+        setBanner("err", "error", "Please select at least one document.");
+        return;
+      }
+      extractBtn.disabled = true;
+      extractLabel.textContent = "Extracting...";
+      setBanner("ok", "hourglass_top", "Processing locally (llama-server starts automatically on first request)...");
+      const t0 = performance.now();
+
+      try {
+        const fd = new FormData();
+        state.files.forEach(f => fd.append("files", f));
+        fd.append("prompt", document.getElementById("extraction-prompt").value);
+        fd.append("output_format", state.output_format);
+        fd.append("ocr_mode", state.ocr_mode);
+        fd.append("visual", state.visual ? "true" : "false");
+
+        const resp = await fetch("/extract", { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+
+        state.answer = data.answer || "";
+        state.extracted = data.extracted || "";
+
+        document.getElementById("result-empty").classList.add("hidden");
+        const resultOut = document.getElementById("result-output");
+        resultOut.textContent = state.answer;
+        resultOut.classList.remove("hidden");
+
+        document.getElementById("extracted-empty").classList.add("hidden");
+        const extractedOut = document.getElementById("extracted-output");
+        extractedOut.textContent = state.extracted;
+        extractedOut.classList.remove("hidden");
+
+        const dlBar = document.getElementById("downloads-bar");
+        const dlBarList = document.getElementById("downloads-bar-list");
+        const dlTabList = document.getElementById("downloads-tab-list");
+        dlBarList.innerHTML = "";
+        dlTabList.innerHTML = "";
+
+        if (data.files && data.files.length) {
+          dlBar.classList.remove("hidden");
+          document.getElementById("downloads-count").textContent = `${data.files.length} artifacts ready`;
+          data.files.forEach(f => {
+            const chip = document.createElement("a");
+            chip.href = f.url;
+            chip.download = f.name;
+            chip.className = "inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/60 hover:bg-surface-container-low font-code-sm text-code-sm text-on-surface transition-colors";
+            chip.innerHTML = `<span class="material-symbols-outlined text-primary">download</span><span></span>`;
+            chip.querySelector("span:last-child").textContent = f.name;
+            dlBarList.appendChild(chip);
+
+            const row = document.createElement("div");
+            row.className = "flex items-center justify-between px-4 py-2.5";
+            row.innerHTML = `<span class="font-code-sm text-code-sm text-on-surface"></span><a class="inline-flex items-center gap-1.5 font-label-md text-label-md text-primary hover:underline"><span class="material-symbols-outlined">download</span> Download</a>`;
+            row.querySelector("span").textContent = f.name;
+            const link = row.querySelector("a");
+            link.href = f.url;
+            link.download = f.name;
+            dlTabList.appendChild(row);
+          });
+        } else {
+          dlBar.classList.add("hidden");
+          dlTabList.innerHTML = `<div class="px-4 py-6 text-center font-body-sm text-body-sm text-outline">No files generated.</div>`;
+        }
+
+        const secs = ((performance.now() - t0) / 1000).toFixed(1);
+        if (data.warnings && data.warnings.length) {
+          setBanner("warn", "warning", `Warnings: ${data.warnings.join(" | ")}`);
+        } else {
+          setBanner("ok", "verified_user", `Processed ${state.files.length} file${state.files.length > 1 ? "s" : ""} locally in ${secs}s · No data left your machine`);
+        }
+        refreshHealth();
+      } catch (err) {
+        setBanner("err", "error", `Error: ${err.message}`);
+      } finally {
+        extractBtn.disabled = false;
+        extractLabel.textContent = "Extract";
+      }
+    });
+
+    // Copy buttons
+    document.getElementById("copy-btn").addEventListener("click", () => {
+      const text = state.activeTab === "extracted" ? state.extracted : state.answer;
+      if (!text) return;
+      navigator.clipboard?.writeText(text);
+      const label = document.getElementById("copy-label");
+      label.textContent = "Copied";
+      setTimeout(() => { label.textContent = "Copy"; }, 1500);
+    });
+
+    document.getElementById("copy-curl-btn").addEventListener("click", () => {
+      const text = document.getElementById("curl-code").textContent.trim();
+      navigator.clipboard?.writeText(text).then(() => {
+        const label = document.getElementById("copy-curl-label");
+        const icon = document.getElementById("copy-curl-icon");
+        label.textContent = "Copied";
+        icon.textContent = "check";
+        icon.classList.replace("text-on-surface-variant", "text-secondary");
+        setTimeout(() => {
+          label.textContent = "Copy";
+          icon.textContent = "content_copy";
+          icon.classList.replace("text-secondary", "text-on-surface-variant");
+        }, 1800);
+      });
+    });
+  </script>
+</body>
+</html>

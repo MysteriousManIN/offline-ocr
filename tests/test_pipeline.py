@@ -1,0 +1,214 @@
+"""Offline test suite using a mock HTTP llama-server. Run: pytest -q"""
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import docx
+import openpyxl
+import pptx
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+SEEN: list[str] = []
+
+
+class FakeLlama(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _send(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._send({"status": "ok"})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/tokenize":
+            return self._send({"tokens": [0] * (len(body["content"]) // 4 + 1)})
+        content = body["messages"][-1]["content"]
+        text = content if isinstance(content, str) else " ".join(p.get("text", "") for p in content)
+        SEEN.append(text)
+        if "Text Recognition" in text:
+            answer = "SCANNED INVOICE 42"
+        elif "response_format" in body:
+            answer = '{"total": 42}'
+        else:
+            answer = "| item | qty |\n|---|---|\n| =cmd | -5 |"
+        self._send({"choices": [{"message": {"content": answer}, "finish_reason": "stop"}]})
+
+
+@pytest.fixture(scope="module")
+def fake_server_env(tmp_path_factory):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = str(server.server_port)
+    data_dir = str(tmp_path_factory.mktemp("data"))
+    with pytest.MonkeyPatch.context() as mp:
+        for key, value in {
+            "APP_PLATFORM": "windows" if os.name == "nt" else "linux",
+            "LLAMA_AUTOSTART": "false",
+            "OCR_PORT": port,
+            "LLM_PORT": port,
+            "OCR_CTX": "8192",
+            "LLM_CTX": "16384",
+            "LLM_MAX_TOKENS": "4096",
+            "DATA_DIR": data_dir,
+        }.items():
+            mp.setenv(key, value)
+        yield port, data_dir
+    server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def pipeline(fake_server_env):
+    from src.config import Settings
+    from src.pipeline import Pipeline
+
+    return Pipeline(Settings())
+
+
+def picture() -> Image.Image:
+    image = Image.new("RGB", (600, 200), "white")
+    ImageDraw.Draw(image).text((20, 20), "INVOICE 42", fill="black")
+    return image
+
+
+def test_image_goes_to_ocr(pipeline, tmp_path):
+    picture().save(tmp_path / "scan.png")
+    assert "SCANNED INVOICE 42" in pipeline.run([tmp_path / "scan.png"]).extracted
+
+
+def test_blank_image_is_not_sent_to_model(pipeline, tmp_path):
+    Image.new("RGB", (300, 300), "white").save(tmp_path / "blank.png")
+    result = pipeline.run([tmp_path / "blank.png"])
+    assert result.extracted == "" and result.warnings
+
+
+def test_pdf_native_and_scanned_pages(pipeline, tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "This is a digital page with a real text layer 12345")
+    picture().save(tmp_path / "p.png")
+    doc.new_page().insert_image(pymupdf.Rect(0, 0, 500, 200), filename=str(tmp_path / "p.png"))
+    doc.save(tmp_path / "mixed.pdf")
+    text = pipeline.run([tmp_path / "mixed.pdf"]).extracted
+    assert "real text layer 12345" in text and "SCANNED INVOICE 42" in text
+
+
+def test_office_and_text_formats(pipeline, tmp_path):
+    d = docx.Document()
+    d.add_heading("Report", 1)
+    d.add_table(rows=1, cols=2).rows[0].cells[0].text = "docx-cell"
+    d.save(tmp_path / "a.docx")
+    book = openpyxl.Workbook()
+    book.active.append(["name", "amount"])
+    book.active.append(["xlsx-row", 10])
+    book.active.append(["total", "=SUM(B2:B2)"])
+    book.save(tmp_path / "b.xlsx")
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "pptx-title"
+    slide.notes_slide.notes_text_frame.text = "pptx-note"
+    deck.save(tmp_path / "c.pptx")
+    (tmp_path / "d.txt").write_text("caf\u00e9 \u0928\u092e\u0938\u094d\u0924\u0947", encoding="utf-8")
+    (tmp_path / "e.md").write_text("# md-heading", encoding="utf-8")
+    (tmp_path / "f.csv").write_text("a;b\n1;2\n", encoding="utf-8")
+    text = pipeline.run(sorted(tmp_path.iterdir())).extracted
+    for expected in (
+        "# Report", "docx-cell", "xlsx-row", "=SUM(B2:B2)", "pptx-title", "pptx-note",
+        "caf\u00e9 \u0928\u092e\u0938\u094d\u0924\u0947", "# md-heading", "| 1 | 2 |",
+    ):
+        assert expected in text
+
+
+def test_prompt_json_output(pipeline, tmp_path):
+    (tmp_path / "a.txt").write_text("Total: 42", encoding="utf-8")
+    result = pipeline.run([tmp_path / "a.txt"], "Extract total", "json")
+    assert json.loads(result.answer) == {"total": 42}
+    assert "answer.json" in [f.name for f in result.files]
+    assert "Extract total" in SEEN[-1] and "Total: 42" in SEEN[-1]
+
+
+def test_table_export_blocks_formulas(pipeline, tmp_path):
+    (tmp_path / "a.txt").write_text("items", encoding="utf-8")
+    result = pipeline.run([tmp_path / "a.txt"], "Extract table")
+    book = openpyxl.load_workbook(next(f for f in result.files if f.name == "answer.xlsx"))
+    assert [c.value for c in book.active[2]] == ["'=cmd", "-5"]
+
+
+def test_large_document_is_chunked(pipeline, tmp_path):
+    rows = "name,value\n" + "".join(f"item{i},{i}\n" for i in range(6000))
+    (tmp_path / "big.csv").write_text(rows, encoding="utf-8")
+    SEEN.clear()
+    result = pipeline.run([tmp_path / "big.csv"], "Extract all rows")
+    parts = [s for s in SEEN if "This is part" in s]
+    assert len(parts) > 1 and all("| name | value |" in p for p in parts)
+    assert "item5999" in "".join(parts)
+    assert any("parts" in w for w in result.warnings)
+
+
+def test_bad_inputs(pipeline, tmp_path):
+    (tmp_path / "x.exe").write_bytes(b"MZ")
+    with pytest.raises(ValueError):
+        pipeline.run([tmp_path / "x.exe"])
+    with pytest.raises(ValueError):
+        pipeline.run([])
+
+
+def test_pdf_table_has_no_phantom_columns(pipeline, tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 60), "Stationery invoice for December with table below")
+    for i, row in enumerate([("Item", "Price"), ("Pen", "10"), ("Book", "250")]):
+        for j, value in enumerate(row):
+            box = pymupdf.Rect(72 + j * 150, 100 + i * 24, 222 + j * 150, 124 + i * 24)
+            page.draw_rect(box)
+            page.insert_text((box.x0 + 5, box.y1 - 7), value)
+    doc.save(tmp_path / "t.pdf")
+    text = pipeline.run([tmp_path / "t.pdf"]).extracted
+    assert "| Item | Price |" in text and "| Book | 250 |" in text
+
+
+def test_unified_api_extract_and_health(fake_server_env, tmp_path):
+    from src import api
+
+    assert api.settings.server_bin.endswith(("llama-server.exe", "llama-server"))
+    assert ("src", "runtime", "bin") == Path(api.settings.server_bin).parts[-5:-2]
+    assert ("src", "runtime", "models") == api.settings.models_dir.parts[-3:]
+
+    client = TestClient(api.app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "ocr_server": True, "llm_server": True}
+
+    resp = client.post(
+        "/extract",
+        files=[("files", ("invoice.txt", b"Total: 42", "text/plain"))],
+        data={"prompt": "Extract total", "output_format": "json"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert json.loads(body["answer"]) == {"total": 42}
+    assert "Total: 42" in body["extracted"]
+    assert body["files"] and any(f["name"] == "answer.json" for f in body["files"])
+
+    dl = client.get(body["files"][0]["url"])
+    assert dl.status_code == 200
+
+    ui_resp = client.get("/")
+    assert ui_resp.status_code == 200
+    assert "Use Via API" in ui_resp.text and "curl -X POST" in ui_resp.text
+    assert "Settings" not in ui_resp.text
+    assert client.get("/static/vendor/fonts.css").status_code == 200
+    assert client.get("/static/vendor/tailwind.js").status_code == 200
