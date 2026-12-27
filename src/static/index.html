@@ -132,12 +132,10 @@
       <!-- Right Column: Output Panel -->
       <section class="lg:col-span-7 flex flex-col gap-4">
         <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col">
-          <!-- Output Tabs Header -->
+          <!-- Output Header -->
           <div class="flex items-center justify-between px-4 border-b border-outline-variant bg-surface-container-low/50">
             <div class="flex items-center gap-6" role="tablist">
               <button type="button" role="tab" aria-selected="true" data-tab="result" class="output-tab py-3 font-label-md text-label-md text-primary font-bold border-b-2 border-primary">Result</button>
-              <button type="button" role="tab" aria-selected="false" data-tab="extracted" class="output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent">Extracted Text</button>
-              <button type="button" role="tab" aria-selected="false" data-tab="downloads" class="output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent">Downloads</button>
             </div>
             <button id="copy-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low font-label-md text-label-md text-on-surface transition-colors">
               <span class="svg-icon" data-icon="content_copy"></span>
@@ -153,32 +151,6 @@
             </div>
             <pre id="result-output" class="hidden font-code-md text-code-md text-on-surface leading-relaxed whitespace-pre-wrap break-words"></pre>
           </div>
-
-          <!-- Tab Content: Extracted Text -->
-          <div id="tab-extracted" class="tab-panel hidden p-5 overflow-x-auto min-h-[360px]">
-            <div id="extracted-empty" class="h-[320px] flex flex-col items-center justify-center text-center text-outline gap-2">
-              <span class="svg-icon svg-icon-lg" data-icon="text_snippet"></span>
-              <p class="font-body-md text-body-md">Raw extracted document text will appear here.</p>
-            </div>
-            <pre id="extracted-output" class="hidden font-code-md text-code-md text-on-surface-variant leading-relaxed whitespace-pre-wrap break-words"></pre>
-          </div>
-
-          <!-- Tab Content: Downloads -->
-          <div id="tab-downloads" class="tab-panel hidden p-5 min-h-[360px]">
-            <p class="font-body-sm text-body-sm text-on-surface-variant mb-3">Generated artifacts from the latest local extraction run:</p>
-            <div id="downloads-tab-list" class="border border-outline-variant rounded-xl divide-y divide-outline-variant">
-              <div class="px-4 py-6 text-center font-body-sm text-body-sm text-outline">No files generated yet.</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Downloads Bar -->
-        <div id="downloads-bar" class="hidden bg-surface-container-lowest border border-outline-variant rounded-xl p-4">
-          <div class="flex items-center justify-between mb-3">
-            <span class="font-title-md text-title-md text-on-surface">Downloads</span>
-            <span id="downloads-count" class="font-code-sm text-code-sm text-on-surface-variant"></span>
-          </div>
-          <div id="downloads-bar-list" class="flex flex-wrap gap-2"></div>
         </div>
 
         <!-- Subtle Status Banner -->
@@ -367,9 +339,7 @@
       output_format: "auto",
       ocr_mode: "auto",
       visual: false,
-      activeTab: "result",
       answer: "",
-      extracted: "",
     };
 
     // Navigation between Workspace and Use Via API
@@ -613,56 +583,14 @@
         }
 
         state.answer = data.answer || "";
-        state.extracted = data.extracted || "";
 
         document.getElementById("result-empty").classList.add("hidden");
         const resultOut = document.getElementById("result-output");
         resultOut.textContent = state.answer;
         resultOut.classList.remove("hidden");
 
-        document.getElementById("extracted-empty").classList.add("hidden");
-        const extractedOut = document.getElementById("extracted-output");
-        extractedOut.textContent = state.extracted;
-        extractedOut.classList.remove("hidden");
-
-        const dlBar = document.getElementById("downloads-bar");
-        const dlBarList = document.getElementById("downloads-bar-list");
-        const dlTabList = document.getElementById("downloads-tab-list");
-        dlBarList.innerHTML = "";
-        dlTabList.innerHTML = "";
-
-        if (data.files && data.files.length) {
-          dlBar.classList.remove("hidden");
-          document.getElementById("downloads-count").textContent = `${data.files.length} artifacts ready`;
-          data.files.forEach(f => {
-            const chip = document.createElement("a");
-            chip.href = f.url;
-            chip.download = f.name;
-            chip.className = "inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/60 hover:bg-surface-container-low font-code-sm text-code-sm text-on-surface transition-colors";
-            chip.innerHTML = `${iconHtml("download", "svg-icon text-primary")}<span></span>`;
-            chip.querySelector("span:last-child").textContent = f.name;
-            dlBarList.appendChild(chip);
-
-            const row = document.createElement("div");
-            row.className = "flex items-center justify-between px-4 py-2.5";
-            row.innerHTML = `<span class="font-code-sm text-code-sm text-on-surface"></span><a class="inline-flex items-center gap-1.5 font-label-md text-label-md text-primary hover:underline">${iconHtml("download")} Download</a>`;
-            row.querySelector("span").textContent = f.name;
-            const link = row.querySelector("a");
-            link.href = f.url;
-            link.download = f.name;
-            dlTabList.appendChild(row);
-          });
-        } else {
-          dlBar.classList.add("hidden");
-          dlTabList.innerHTML = `<div class="px-4 py-6 text-center font-body-sm text-body-sm text-outline">No files generated.</div>`;
-        }
-
         const secs = ((performance.now() - t0) / 1000).toFixed(1);
-        if (data.warnings && data.warnings.length) {
-          setBanner("warn", "warning", `Warnings: ${data.warnings.join(" | ")}`);
-        } else {
-          setBanner("ok", "verified_user", `Processed ${state.files.length} file${state.files.length > 1 ? "s" : ""} locally in ${secs}s · No data left your machine`);
-        }
+        setBanner("ok", "verified_user", `Processed ${state.files.length} file${state.files.length > 1 ? "s" : ""} locally in ${secs}s · No data left your machine`);
       } catch (err) {
         setBanner("err", "error", `Error: ${err.message}`);
       } finally {
@@ -673,9 +601,8 @@
 
     // Copy buttons
     document.getElementById("copy-btn").addEventListener("click", () => {
-      const text = state.activeTab === "extracted" ? state.extracted : state.answer;
-      if (!text) return;
-      navigator.clipboard?.writeText(text);
+      if (!state.answer) return;
+      navigator.clipboard?.writeText(state.answer);
       const label = document.getElementById("copy-label");
       label.textContent = "Copied";
       setTimeout(() => { label.textContent = "Copy"; }, 1500);

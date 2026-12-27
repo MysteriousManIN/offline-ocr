@@ -81,6 +81,10 @@ class Pipeline:
                     say("Applying your prompt")
                     images = images[: self.s.max_visual_pages]
                     answer = self._answer(segments, images, prompt.strip(), output_format, warnings, say)
+                    if output_format == "json":
+                        parsed = parse_json(answer)
+                        if parsed is not None:
+                            answer = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
             result = Result(answer, extracted, warnings)
             result.files = self._save(result, output_format)
             log.info("Job done: %d file(s), %.1fs", len(files), time.monotonic() - started)

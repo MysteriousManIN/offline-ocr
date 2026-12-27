@@ -136,6 +136,7 @@ def test_office_and_text_formats(pipeline, tmp_path):
 def test_prompt_json_output(pipeline, tmp_path):
     (tmp_path / "a.txt").write_text("Total: 42", encoding="utf-8")
     result = pipeline.run([tmp_path / "a.txt"], "Extract total", "json")
+    assert result.answer == '{"total":42}'
     assert json.loads(result.answer) == {"total": 42}
     assert "answer.json" in [f.name for f in result.files]
     assert "Extract total" in SEEN[-1] and "Total: 42" in SEEN[-1]
@@ -216,12 +217,10 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     resp_body = resp.json()
     assert resp_body["success"] is True
     body = resp_body["data"]
-    assert json.loads(body["answer"]) == {"total": 42}
-    assert "Total: 42" in body["extracted"]
-    assert body["files"] and any(f["name"] == "answer.json" for f in body["files"])
+    assert list(body.keys()) == ["answer"]
+    assert body["answer"] == '{"total":42}'
 
-    dl = client.get(body["files"][0]["url"])
-    assert dl.status_code == 200
+    assert client.get("/outputs/nonexistent/answer.json").status_code == 404
 
     job_resp = client.post(
         "/jobs/extract",
@@ -239,6 +238,7 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
             break
         time.sleep(0.1)
     assert poll["data"]["status"] == "done"
+    assert list(poll["data"]["result"].keys()) == ["answer"]
     assert json.loads(poll["data"]["result"]["answer"]) == {"total": 42}
 
     missing_job = client.get("/jobs/nonexistent")
@@ -251,6 +251,7 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     assert "Use Via API" in ui_resp.text and "curl -X POST" in ui_resp.text
     assert "page_range" in ui_resp.text
     assert "Settings" not in ui_resp.text
+    assert "Downloads" not in ui_resp.text
     assert client.get("/static/vendor/fonts.css").status_code == 200
     app_css = client.get("/static/vendor/app.css")
     assert app_css.status_code == 200

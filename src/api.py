@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -27,7 +27,6 @@ log = logging.getLogger("api")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_INDEX = STATIC_DIR / "index.html"
-OUTPUTS_DIR = (settings.data_dir / "outputs").resolve()
 
 app = FastAPI(title="Offline OCR API", docs_url=None, redoc_url=None)  # Disable CDN-hosted docs
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -130,12 +129,7 @@ def _save_uploads(files: list[UploadFile], tmp_dir: Path) -> list[Path]:
 
 
 def _serialize_result(result) -> dict:
-    return {
-        "answer": result.answer,
-        "extracted": result.extracted,
-        "warnings": result.warnings,
-        "files": [{"name": f.name, "url": f"/outputs/{f.parent.name}/{f.name}"} for f in result.files],
-    }
+    return {"answer": result.answer}
 
 
 @app.get("/", response_class=HTMLResponse, dependencies=[Depends(check_ui_auth)])
@@ -277,14 +271,6 @@ def get_job(job_id: str):
     if not job:
         raise HTTPException(404, "Job not found")
     return api_ok(job)
-
-
-@app.get("/outputs/{job_id}/{filename}", dependencies=[Depends(check_ui_auth)])
-def download_output(job_id: str, filename: str):
-    target = (OUTPUTS_DIR / job_id / filename).resolve()
-    if not target.is_relative_to(OUTPUTS_DIR) or not target.is_file():
-        raise HTTPException(404, "File not found")
-    return FileResponse(target, filename=target.name)
 
 
 def main() -> None:
