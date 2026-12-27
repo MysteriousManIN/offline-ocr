@@ -138,6 +138,10 @@
             <span class="w-1.5 h-1.5 rounded-full bg-outline"></span>
             LLM Server
           </span>
+          <button id="start-servers-btn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low disabled:opacity-60 font-label-md text-label-md text-on-surface transition-colors">
+            <span class="material-symbols-outlined text-[15px] text-primary">play_arrow</span>
+            <span id="start-servers-label">Start Servers</span>
+          </button>
         </div>
       </div>
 
@@ -565,6 +569,32 @@
     }
     refreshHealth();
     setInterval(refreshHealth, 10000);
+
+    // Manual Start Servers button
+    const startServersBtn = document.getElementById("start-servers-btn");
+    const startServersLabel = document.getElementById("start-servers-label");
+    startServersBtn.addEventListener("click", async () => {
+      startServersBtn.disabled = true;
+      startServersLabel.textContent = "Starting...";
+      setBanner("ok", "hourglass_top", "Starting OCR & LLM servers...");
+      try {
+        const resp = await fetch("/servers/start", { method: "POST" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        setBadge(document.getElementById("ocr-status"), !!data.ocr_server, "OCR Server");
+        setBadge(document.getElementById("llm-status"), !!data.llm_server, "LLM Server");
+        if (data.model_swap) {
+          setBanner("ok", "verified_user", "OCR Server started (MODEL_SWAP=true: LLM loads on demand)");
+        } else {
+          setBanner("ok", "verified_user", "OCR & LLM servers are ready");
+        }
+      } catch (err) {
+        setBanner("err", "error", `Server start failed: ${err.message}`);
+      } finally {
+        startServersBtn.disabled = false;
+        startServersLabel.textContent = "Start Servers";
+      }
+    });
 
     // Status Banner helper
     function setBanner(kind, icon, msg) {

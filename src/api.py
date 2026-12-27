@@ -62,6 +62,24 @@ def health():
     }
 
 
+@app.post("/servers/start", dependencies=[Depends(check_ui_auth)])
+def start_servers():
+    try:
+        with pipeline.lock:
+            pipeline.manager.ensure(settings.ocr)
+            if not settings.model_swap:
+                pipeline.manager.ensure(settings.llm)
+    except Exception as exc:
+        log.exception("failed to start llama-server")
+        raise HTTPException(500, str(exc))
+    return {
+        "status": "ok",
+        "ocr_server": pipeline.manager.healthy(settings.ocr),
+        "llm_server": pipeline.manager.healthy(settings.llm),
+        "model_swap": settings.model_swap,
+    }
+
+
 @app.post("/extract", dependencies=[Depends(auth)])
 def extract(
     files: list[UploadFile] = File(...),

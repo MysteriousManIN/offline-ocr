@@ -192,6 +192,10 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     assert health.status_code == 200
     assert health.json() == {"status": "ok", "ocr_server": True, "llm_server": True}
 
+    start = client.post("/servers/start")
+    assert start.status_code == 200
+    assert start.json()["ocr_server"] is True and start.json()["llm_server"] is True
+
     resp = client.post(
         "/extract",
         files=[("files", ("invoice.txt", b"Total: 42", "text/plain"))],
