@@ -63,8 +63,8 @@ ocr/
 Run from the project root:
 
 ```bash
-# Linux (for NVIDIA CUDA GPU builds, install nvcc first if missing):
-sudo apt-get install -y nvidia-cuda-toolkit
+# Linux (install nvcc if missing before CUDA builds):
+command -v nvcc >/dev/null 2>&1 || sudo apt-get install -y nvidia-cuda-toolkit
 
 # Profile: lite (6-8 GB VRAM / CPU) or t4 (12-16 GB+ VRAM)
 # Backend: auto | cuda | cpu
@@ -81,21 +81,89 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Profile lite
 
 ## Running the Unified Server (API + UI)
 
-Start the unified FastAPI + Gradio server on a single port (default `8000`):
+Start the unified FastAPI + Web UI server on a single port (default `8000`):
 
-- **Windows (Git Bash)**:
+- **Bash (Windows Git Bash & Linux)**:
   ```bash
-  .venv/Scripts/python main.py
+  bash scripts/start.sh
   ```
-- **Linux**:
+- **Or directly**:
   ```bash
+  # Windows (Git Bash)
+  .venv/Scripts/python main.py
+
+  # Linux
   .venv/bin/python main.py
   ```
 
 Endpoints on `http://127.0.0.1:8000`:
-- `GET /` — Gradio Web UI
+- `GET /` — Web UI
 - `GET /health` — Server and `llama-server` health status
-- `POST /extract` — Multipart form API (`files`, `prompt`, `output_format`, `ocr_mode`, `visual`)
+- `GET /health/stream` — Server-Sent Events (SSE) live server status
+- `POST /servers/start` — Start OCR and LLM `llama-server` processes
+- `POST /extract` — Multipart form API (`files`, `prompt`, `page_range`, `output_format`, `ocr_mode`, `visual`)
+- `POST /jobs/extract` & `GET /jobs/{job_id}` — Async extraction with status polling
+
+### Google Colab (T4 GPU)
+
+Select **Runtime → Change runtime type → T4 GPU**, then run:
+
+1. **Setup** (terminal or `%%bash` cell):
+   ```bash
+   cd /content
+   git clone https://github.com/MysteriousManIN/offline-ocr.git
+   cd offline-ocr
+
+   # Install nvcc if missing
+   command -v nvcc >/dev/null 2>&1 || apt-get install -y nvidia-cuda-toolkit
+
+   bash scripts/setup.sh lite cuda
+
+   # Fast response settings (.env)
+   sed -i \
+     -e 's/^GPU_LAYERS=.*/GPU_LAYERS=99/' \
+     -e 's/^MODEL_SWAP=.*/MODEL_SWAP=false/' \
+     -e 's/^PDF_DPI=.*/PDF_DPI=120/' \
+     -e 's/^OCR_MAX_SIDE=.*/OCR_MAX_SIDE=1024/' \
+     -e 's/^OCR_CTX=.*/OCR_CTX=4096/' \
+     -e 's/^LLM_CTX=.*/LLM_CTX=4096/' \
+     -e 's/^OCR_MAX_TOKENS=.*/OCR_MAX_TOKENS=1024/' \
+     -e 's/^LLM_MAX_TOKENS=.*/LLM_MAX_TOKENS=512/' \
+     -e 's/^OCR_EXTRA_ARGS=.*/OCR_EXTRA_ARGS=--flash-attn on/' \
+     -e 's/^LLM_EXTRA_ARGS=.*/LLM_EXTRA_ARGS=--flash-attn on/' \
+     .env
+   ```
+
+2. **Server Start + Live URL** (Python cell):
+   ```python
+   import os, subprocess, time, re, urllib.request
+
+   ROOT = "/content/offline-ocr"
+   !pkill -f "main.py" || true
+   !pkill -f "cloudflared" || true
+   !pkill -f "llama-server" || true
+   time.sleep(2)
+
+   subprocess.Popen([f"{ROOT}/.venv/bin/python", "main.py"], cwd=ROOT)
+   time.sleep(5)
+
+   if not os.path.exists("/tmp/cloudflared"):
+       urllib.request.urlretrieve(
+           "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+           "/tmp/cloudflared",
+       )
+       !chmod +x /tmp/cloudflared
+
+   tunnel = subprocess.Popen(
+       ["/tmp/cloudflared", "tunnel", "--url", "http://127.0.0.1:8000"],
+       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+   )
+   for line in tunnel.stdout:
+       m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+       if m:
+           print("LIVE URL:", m.group(0))
+           break
+   ```
 
 ### API Example
 
