@@ -11,6 +11,11 @@ sudo apt-get update
 sudo apt-get install -y build-essential cmake git python3-venv "python${PY_VER}-venv" libreoffice || \
   sudo apt-get install -y build-essential cmake git python3-venv libreoffice
 
+if [ -d /usr/local/cuda/bin ] && ! command -v nvcc >/dev/null 2>&1; then
+  export PATH="/usr/local/cuda/bin:$PATH"
+  export CUDAToolkit_ROOT="${CUDAToolkit_ROOT:-/usr/local/cuda}"
+fi
+
 CUDA=OFF
 if [ "$BACKEND" = "cuda" ] || { [ "$BACKEND" = "auto" ] && command -v nvcc >/dev/null 2>&1; }; then
   CUDA=ON
@@ -20,7 +25,11 @@ mkdir -p src/runtime/bin/llama
 if [ ! -x src/runtime/bin/llama/llama-server ]; then
   [ -d src/runtime/bin/llama.cpp ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp src/runtime/bin/llama.cpp
   echo "Building llama.cpp (CUDA=$CUDA) into src/runtime/bin/llama/"
-  cmake -S src/runtime/bin/llama.cpp -B src/runtime/bin/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA="$CUDA" -DLLAMA_CURL=OFF
+  CMAKE_CUDA_ARGS=()
+  if [ "$CUDA" = "ON" ] && [ -n "${CUDAToolkit_ROOT:-}" ]; then
+    CMAKE_CUDA_ARGS+=("-DCUDAToolkit_ROOT=$CUDAToolkit_ROOT")
+  fi
+  cmake -S src/runtime/bin/llama.cpp -B src/runtime/bin/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA="$CUDA" -DLLAMA_CURL=OFF "${CMAKE_CUDA_ARGS[@]}"
   cmake --build src/runtime/bin/llama.cpp/build --target llama-server -j"$(nproc)"
   cp -a src/runtime/bin/llama.cpp/build/bin/* src/runtime/bin/llama/
 fi
