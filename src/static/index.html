@@ -4,115 +4,13 @@
   <meta charset="utf-8" />
   <meta content="width=device-width, initial-scale=1.0" name="viewport" />
   <title>Offline OCR — Local Document Extraction</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%234f46e5'/><path d='M7 7h10v2H7zm0 4h10v2H7zm0 4h6v2H7z' fill='white'/></svg>" />
   <link href="/static/vendor/fonts.css" rel="stylesheet" />
-  <link href="/static/vendor/icons.css" rel="stylesheet" />
-  <script src="/static/vendor/tailwind.js"></script>
-  <script id="tailwind-config">
-    tailwind.config = {
-      darkMode: "class",
-      theme: {
-        extend: {
-          "colors": {
-            "on-background": "#131b2e",
-            "on-error": "#ffffff",
-            "surface-bright": "#faf8ff",
-            "primary": "#3525cd",
-            "on-primary-fixed-variant": "#3323cc",
-            "on-secondary-fixed-variant": "#005236",
-            "secondary-fixed-dim": "#4edea3",
-            "secondary-fixed": "#6ffbbe",
-            "surface-tint": "#4d44e3",
-            "on-primary": "#ffffff",
-            "surface-container": "#eaedff",
-            "on-secondary-fixed": "#002113",
-            "secondary-container": "#6cf8bb",
-            "tertiary": "#684000",
-            "on-tertiary-fixed-variant": "#653e00",
-            "inverse-primary": "#c3c0ff",
-            "on-error-container": "#93000a",
-            "surface-variant": "#dae2fd",
-            "primary-fixed": "#e2dfff",
-            "on-secondary": "#ffffff",
-            "tertiary-fixed-dim": "#ffb95f",
-            "inverse-on-surface": "#eef0ff",
-            "on-tertiary-container": "#ffd4a4",
-            "primary-fixed-dim": "#c3c0ff",
-            "error": "#ba1a1a",
-            "on-primary-fixed": "#0f0069",
-            "on-surface": "#131b2e",
-            "secondary": "#006c49",
-            "on-tertiary-fixed": "#2a1700",
-            "surface-container-low": "#f2f3ff",
-            "surface-container-high": "#e2e7ff",
-            "surface-container-highest": "#dae2fd",
-            "on-secondary-container": "#00714d",
-            "tertiary-container": "#885500",
-            "tertiary-fixed": "#ffddb8",
-            "surface-dim": "#d2d9f4",
-            "inverse-surface": "#283044",
-            "outline-variant": "#c7c4d8",
-            "on-tertiary": "#ffffff",
-            "outline": "#777587",
-            "primary-container": "#4f46e5",
-            "surface-container-lowest": "#ffffff",
-            "error-container": "#ffdad6",
-            "on-surface-variant": "#464555",
-            "on-primary-container": "#dad7ff",
-            "surface": "#faf8ff",
-            "background": "#faf8ff"
-          },
-          "borderRadius": {
-            "DEFAULT": "0.125rem",
-            "lg": "0.25rem",
-            "xl": "0.5rem",
-            "full": "0.75rem"
-          },
-          "spacing": {
-            "space-xs": "0.25rem",
-            "space-md": "1rem",
-            "space-sm": "0.5rem",
-            "space-lg": "1.5rem",
-            "space-xl": "2rem",
-            "margin": "1.5rem",
-            "gutter": "1rem"
-          },
-          "fontFamily": {
-            "body-md": ["Inter"],
-            "headline-sm": ["Inter"],
-            "headline-md": ["Inter"],
-            "headline-lg": ["Inter"],
-            "body-lg": ["Inter"],
-            "code-sm": ["JetBrains Mono"],
-            "code-md": ["JetBrains Mono"],
-            "label-md": ["Inter"],
-            "title-md": ["Inter"],
-            "body-sm": ["Inter"],
-            "headline-lg-mobile": ["Inter"]
-          },
-          "fontSize": {
-            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
-            "headline-sm": ["18px", { "lineHeight": "26px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
-            "headline-md": ["24px", { "lineHeight": "32px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
-            "headline-lg": ["36px", { "lineHeight": "44px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
-            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
-            "code-sm": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
-            "code-md": ["13px", { "lineHeight": "20px", "fontWeight": "400" }],
-            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.01em", "fontWeight": "500" }],
-            "title-md": ["15px", { "lineHeight": "22px", "fontWeight": "600" }],
-            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
-            "headline-lg-mobile": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "600" }]
-          }
-        }
-      }
-    }
-  </script>
+  <link href="/static/vendor/app.css" rel="stylesheet" />
   <style>
-    .material-symbols-outlined {
-      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
-      font-size: 18px;
-      line-height: 1;
-      vertical-align: middle;
-    }
+    .svg-icon { width: 18px; height: 18px; display: inline-block; vertical-align: middle; flex-shrink: 0; }
+    .svg-icon-sm { width: 15px; height: 15px; }
+    .svg-icon-lg { width: 28px; height: 28px; }
   </style>
 </head>
 <body class="bg-background text-on-background font-body-md text-body-md antialiased min-h-screen flex flex-col">
@@ -122,7 +20,7 @@
       <div class="flex items-center gap-4">
         <div class="flex items-center gap-3">
           <div class="w-8 h-8 rounded-lg bg-primary-fixed flex items-center justify-center border border-outline-variant">
-            <span class="material-symbols-outlined text-primary text-[18px]">document_scanner</span>
+            <span class="svg-icon text-primary" data-icon="document_scanner"></span>
           </div>
           <div class="flex flex-col">
             <span class="font-headline-sm text-headline-sm text-on-surface tracking-tight leading-none font-bold">Offline OCR</span>
@@ -139,7 +37,7 @@
             LLM Server
           </span>
           <button id="start-servers-btn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low disabled:opacity-60 font-label-md text-label-md text-on-surface transition-colors">
-            <span class="material-symbols-outlined text-[15px] text-primary">play_arrow</span>
+            <span class="svg-icon svg-icon-sm text-primary" data-icon="play_arrow"></span>
             <span id="start-servers-label">Start Servers</span>
           </button>
         </div>
@@ -166,7 +64,7 @@
           <div id="drop-zone" role="button" tabindex="0" class="border border-dashed border-outline rounded-xl bg-surface-container-low/60 hover:bg-surface-container-low transition-colors duration-150 p-5 text-center cursor-pointer">
             <div class="flex flex-col items-center gap-2">
               <div class="w-9 h-9 rounded-lg bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-primary">
-                <span class="material-symbols-outlined">upload_file</span>
+                <span class="svg-icon" data-icon="upload_file"></span>
               </div>
               <p class="font-body-md text-body-md text-on-surface font-medium">Drop files here or <span class="text-primary underline underline-offset-2">browse</span></p>
               <p class="font-code-sm text-code-sm text-on-surface-variant">PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD</p>
@@ -216,7 +114,7 @@
         <!-- Visual Mode Toggle -->
         <div class="flex items-center justify-between py-2 px-3 rounded-lg bg-surface-container-low/60 border border-outline-variant">
           <div class="flex items-center gap-2.5">
-            <span class="material-symbols-outlined text-on-surface-variant">document_scanner</span>
+            <span class="svg-icon text-on-surface-variant" data-icon="document_scanner"></span>
             <label class="font-body-sm text-body-sm text-on-surface cursor-pointer" for="visual-mode-toggle">Visual mode (signatures, stamps, charts)</label>
           </div>
           <button id="visual-mode-toggle" type="button" role="switch" aria-checked="false" class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border border-outline-variant bg-surface-container-highest transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container/30">
@@ -226,7 +124,7 @@
 
         <!-- Primary Extract Button -->
         <button id="extract-btn" type="button" class="w-full py-2.5 px-4 rounded-lg bg-primary-container hover:bg-primary disabled:opacity-60 text-on-primary font-title-md text-title-md flex items-center justify-center gap-2 transition-colors duration-150">
-          <span class="material-symbols-outlined">bolt</span>
+          <span class="svg-icon" data-icon="bolt"></span>
           <span id="extract-btn-label">Extract</span>
         </button>
       </section>
@@ -242,7 +140,7 @@
               <button type="button" role="tab" aria-selected="false" data-tab="downloads" class="output-tab py-3 font-label-md text-label-md text-on-surface-variant hover:text-on-surface border-b-2 border-transparent">Downloads</button>
             </div>
             <button id="copy-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low font-label-md text-label-md text-on-surface transition-colors">
-              <span class="material-symbols-outlined">content_copy</span>
+              <span class="svg-icon" data-icon="content_copy"></span>
               <span id="copy-label">Copy</span>
             </button>
           </div>
@@ -250,7 +148,7 @@
           <!-- Tab Content: Result -->
           <div id="tab-result" class="tab-panel p-5 overflow-x-auto min-h-[360px]">
             <div id="result-empty" class="h-[320px] flex flex-col items-center justify-center text-center text-outline gap-2">
-              <span class="material-symbols-outlined text-[28px]">article</span>
+              <span class="svg-icon svg-icon-lg" data-icon="article"></span>
               <p class="font-body-md text-body-md">Upload documents and click <strong class="text-on-surface">Extract</strong> to view results.</p>
             </div>
             <pre id="result-output" class="hidden font-code-md text-code-md text-on-surface leading-relaxed whitespace-pre-wrap break-words"></pre>
@@ -259,7 +157,7 @@
           <!-- Tab Content: Extracted Text -->
           <div id="tab-extracted" class="tab-panel hidden p-5 overflow-x-auto min-h-[360px]">
             <div id="extracted-empty" class="h-[320px] flex flex-col items-center justify-center text-center text-outline gap-2">
-              <span class="material-symbols-outlined text-[28px]">text_snippet</span>
+              <span class="svg-icon svg-icon-lg" data-icon="text_snippet"></span>
               <p class="font-body-md text-body-md">Raw extracted document text will appear here.</p>
             </div>
             <pre id="extracted-output" class="hidden font-code-md text-code-md text-on-surface-variant leading-relaxed whitespace-pre-wrap break-words"></pre>
@@ -285,7 +183,7 @@
 
         <!-- Subtle Status Banner -->
         <div id="status-banner" class="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-secondary-container/25 border border-secondary-fixed-dim text-on-secondary-fixed-variant font-body-sm text-body-sm">
-          <span id="status-icon" class="material-symbols-outlined text-secondary">verified_user</span>
+          <span id="status-icon" class="svg-icon text-secondary" data-icon="verified_user"></span>
           <span id="status-text">Ready · All processing stays on your machine</span>
         </div>
       </section>
@@ -311,11 +209,11 @@
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
         <div class="bg-surface-container-low border-b border-outline-variant px-4 py-2.5 flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="material-symbols-outlined text-on-surface-variant text-[16px]">terminal</span>
+            <span class="svg-icon svg-icon-sm text-on-surface-variant" data-icon="terminal"></span>
             <span class="font-label-md text-label-md text-on-surface-variant">cURL</span>
           </div>
           <button id="copy-curl-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-label-md text-label-md hover:bg-surface-container transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container focus:ring-offset-2">
-            <span id="copy-curl-icon" class="material-symbols-outlined text-[15px] text-on-surface-variant">content_copy</span>
+            <span id="copy-curl-icon" class="svg-icon svg-icon-sm text-on-surface-variant" data-icon="content_copy"></span>
             <span id="copy-curl-label">Copy</span>
           </button>
         </div>
@@ -442,6 +340,28 @@
   </main>
 
   <script>
+    const ICONS = {
+      document_scanner: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M7 3H5a2 2 0 0 0-2 2v2m14-4h2a2 2 0 0 1 2 2v2M7 21H5a2 2 0 0 1-2-2v-2m14 4h2a2 2 0 0 0 2-2v-2"/><path d="M8 7h8v10H8z"/><path d="M10 11h4m-4 3h3"/></svg>',
+      play_arrow: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
+      upload_file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6m-3 3 3-3 3 3"/></svg>',
+      description: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+      image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>',
+      close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+      bolt: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>',
+      content_copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>',
+      article: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/></svg>',
+      text_snippet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/></svg>',
+      download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      verified_user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
+      hourglass_top: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 22h14M5 2h14M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/></svg>',
+      warning: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+      terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    };
+    const iconHtml = (name, cls = "svg-icon") => `<span class="${cls}">${ICONS[name] || ""}</span>`;
+    document.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = ICONS[el.dataset.icon] || ""; });
+
     const state = {
       files: [],
       output_format: "auto",
@@ -537,13 +457,13 @@
         const isImg = /\.(png|jpe?g|bmp|tiff?|webp|gif)$/i.test(f.name);
         li.innerHTML = `
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="material-symbols-outlined text-primary">${isImg ? "image" : "description"}</span>
+            ${iconHtml(isImg ? "image" : "description", "svg-icon text-primary")}
             <span class="font-code-sm text-code-sm text-on-surface truncate"></span>
           </div>
           <div class="flex items-center gap-3 shrink-0">
             <span class="font-code-sm text-code-sm text-on-surface-variant">${formatSize(f.size)}</span>
             <button type="button" class="remove-file text-on-surface-variant hover:text-error transition-colors" aria-label="Remove file">
-              <span class="material-symbols-outlined">close</span>
+              ${iconHtml("close")}
             </button>
           </div>`;
         li.querySelector(".truncate").textContent = f.name;
@@ -641,7 +561,7 @@
         err: "flex items-center gap-2.5 px-4 py-3 rounded-xl bg-error-container/60 border border-error/30 text-on-error-container font-body-sm text-body-sm",
       };
       banner.className = styles[kind] || styles.ok;
-      document.getElementById("status-icon").textContent = icon;
+      document.getElementById("status-icon").innerHTML = ICONS[icon] || "";
       document.getElementById("status-text").textContent = msg;
     }
 
@@ -719,13 +639,13 @@
             chip.href = f.url;
             chip.download = f.name;
             chip.className = "inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-outline-variant bg-surface-container-low/60 hover:bg-surface-container-low font-code-sm text-code-sm text-on-surface transition-colors";
-            chip.innerHTML = `<span class="material-symbols-outlined text-primary">download</span><span></span>`;
+            chip.innerHTML = `${iconHtml("download", "svg-icon text-primary")}<span></span>`;
             chip.querySelector("span:last-child").textContent = f.name;
             dlBarList.appendChild(chip);
 
             const row = document.createElement("div");
             row.className = "flex items-center justify-between px-4 py-2.5";
-            row.innerHTML = `<span class="font-code-sm text-code-sm text-on-surface"></span><a class="inline-flex items-center gap-1.5 font-label-md text-label-md text-primary hover:underline"><span class="material-symbols-outlined">download</span> Download</a>`;
+            row.innerHTML = `<span class="font-code-sm text-code-sm text-on-surface"></span><a class="inline-flex items-center gap-1.5 font-label-md text-label-md text-primary hover:underline">${iconHtml("download")} Download</a>`;
             row.querySelector("span").textContent = f.name;
             const link = row.querySelector("a");
             link.href = f.url;
@@ -767,11 +687,11 @@
         const label = document.getElementById("copy-curl-label");
         const icon = document.getElementById("copy-curl-icon");
         label.textContent = "Copied";
-        icon.textContent = "check";
+        icon.innerHTML = ICONS.check;
         icon.classList.replace("text-on-surface-variant", "text-secondary");
         setTimeout(() => {
           label.textContent = "Copy";
-          icon.textContent = "content_copy";
+          icon.innerHTML = ICONS.content_copy;
           icon.classList.replace("text-secondary", "text-on-surface-variant");
         }, 1800);
       });

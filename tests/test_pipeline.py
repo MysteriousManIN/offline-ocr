@@ -252,7 +252,9 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     assert "page_range" in ui_resp.text
     assert "Settings" not in ui_resp.text
     assert client.get("/static/vendor/fonts.css").status_code == 200
-    assert client.get("/static/vendor/tailwind.js").status_code == 200
+    app_css = client.get("/static/vendor/app.css")
+    assert app_css.status_code == 200
+    assert "immutable" in app_css.headers.get("cache-control", "")
 
 
 def test_pdf_page_range_and_max_prompt_chars(pipeline, tmp_path):

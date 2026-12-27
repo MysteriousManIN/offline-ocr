@@ -63,8 +63,11 @@ ocr/
 Run from the project root:
 
 ```bash
+# Linux (for NVIDIA CUDA GPU builds, install nvcc first if missing):
+sudo apt-get install -y nvidia-cuda-toolkit
+
 # Profile: lite (6-8 GB VRAM / CPU) or t4 (12-16 GB+ VRAM)
-# Backend (Windows only): auto | cuda | cpu
+# Backend: auto | cuda | cpu
 bash scripts/setup.sh lite auto
 ```
 
@@ -130,6 +133,7 @@ Tests run offline against an in-process mock `llama-server`:
 ## Troubleshooting
 
 - **Server fails to start**: Check `src/runtime/data/logs/llama-ocr.log` and `src/runtime/data/logs/llama-llm.log`.
+- **Linux `CUDA Toolkit not found` / `Could not find nvcc`**: Run `sudo apt-get install -y nvidia-cuda-toolkit`, remove `src/runtime/bin/llama.cpp/build`, and re-run `bash scripts/setup.sh t4 cuda`.
 - **CUDA out of memory**: Set `MODEL_SWAP=true`, lower `LLM_CTX=8192` and `LLM_MAX_TOKENS=2048`, or switch to the `lite` profile.
 - **CPU-only mode**: Set `GPU_LAYERS=0` in `.env`.
 - **Network exposure**: When `APP_HOST` is not `127.0.0.1`/`localhost`, both `API_KEY` and `UI_USER`/`UI_PASSWORD` must be set in `.env`.

@@ -12,6 +12,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +30,18 @@ STATIC_INDEX = STATIC_DIR / "index.html"
 OUTPUTS_DIR = (settings.data_dir / "outputs").resolve()
 
 app = FastAPI(title="Offline OCR API", docs_url=None, redoc_url=None)  # Disable CDN-hosted docs
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+class CachedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code == 200 and path.replace("\\", "/").lstrip("/").startswith("vendor/"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
+
+app.mount("/static", CachedStaticFiles(directory=STATIC_DIR), name="static")
 basic_auth = HTTPBasic(auto_error=False)
 
 JOBS: dict[str, dict] = {}
