@@ -191,7 +191,10 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     client = TestClient(api.app)
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json() == {"status": "ok", "ocr_server": True, "llm_server": True}
+    assert health.json() == {
+        "success": True,
+        "data": {"status": "ok", "ocr_server": True, "llm_server": True},
+    }
 
     sse = client.get("/health/stream?once=true")
     assert sse.status_code == 200
@@ -200,7 +203,9 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
 
     start = client.post("/servers/start")
     assert start.status_code == 200
-    assert start.json()["ocr_server"] is True and start.json()["llm_server"] is True
+    start_body = start.json()
+    assert start_body["success"] is True
+    assert start_body["data"]["ocr_server"] is True and start_body["data"]["llm_server"] is True
 
     resp = client.post(
         "/extract",
@@ -208,7 +213,9 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
         data={"prompt": "Extract total", "output_format": "json"},
     )
     assert resp.status_code == 200
-    body = resp.json()
+    resp_body = resp.json()
+    assert resp_body["success"] is True
+    body = resp_body["data"]
     assert json.loads(body["answer"]) == {"total": 42}
     assert "Total: 42" in body["extracted"]
     assert body["files"] and any(f["name"] == "answer.json" for f in body["files"])
@@ -222,14 +229,22 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
         data={"prompt": "Extract total", "output_format": "json"},
     )
     assert job_resp.status_code == 200
-    job_id = job_resp.json()["job_id"]
+    job_payload = job_resp.json()
+    assert job_payload["success"] is True
+    job_id = job_payload["data"]["job_id"]
     for _ in range(50):
         poll = client.get(f"/jobs/{job_id}").json()
-        if poll["status"] != "running":
+        assert poll["success"] is True
+        if poll["data"]["status"] != "running":
             break
         time.sleep(0.1)
-    assert poll["status"] == "done"
-    assert json.loads(poll["result"]["answer"]) == {"total": 42}
+    assert poll["data"]["status"] == "done"
+    assert json.loads(poll["data"]["result"]["answer"]) == {"total": 42}
+
+    missing_job = client.get("/jobs/nonexistent")
+    assert missing_job.status_code == 404
+    err_body = missing_job.json()
+    assert err_body["success"] is False and "error" in err_body and "data" not in err_body
 
     ui_resp = client.get("/")
     assert ui_resp.status_code == 200

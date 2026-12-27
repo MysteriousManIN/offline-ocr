@@ -10,8 +10,9 @@ import uuid
 from pathlib import Path
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -33,6 +34,48 @@ basic_auth = HTTPBasic(auto_error=False)
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+
+
+def api_ok(data: dict | None = None, message: str | None = None) -> dict:
+    body: dict = {"success": True}
+    if message is not None:
+        body["message"] = message
+    if data is not None:
+        body["data"] = data
+    return body
+
+
+def api_err(message: str, code: str = "error", details=None) -> dict:
+    err: dict = {"code": code, "message": message}
+    if details is not None:
+        err["details"] = details
+    return {"success": False, "message": message, "error": err}
+
+
+@app.exception_handler(HTTPException)
+def http_exception_handler(_: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=api_err(str(exc.detail), code=f"http_{exc.status_code}"),
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+def validation_exception_handler(_: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content=api_err("Validation error", code="validation_error", details=exc.errors()),
+    )
+
+
+@app.exception_handler(Exception)
+def unhandled_exception_handler(_: Request, exc: Exception):
+    log.exception("unhandled error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content=api_err("Internal server error", code="internal_error"),
+    )
 
 
 def auth(x_api_key: str = Header(default="")) -> None:
@@ -90,11 +133,11 @@ def index():
 
 @app.get("/health")
 def health():
-    return {
+    return api_ok({
         "status": "ok",
         "ocr_server": pipeline.manager.healthy(settings.ocr),
         "llm_server": pipeline.manager.healthy(settings.llm),
-    }
+    })
 
 
 @app.get("/health/stream", dependencies=[Depends(check_ui_auth)])
@@ -140,12 +183,12 @@ def start_servers():
                 log.exception("failed to start llama-server")
 
         threading.Thread(target=_boot, daemon=True).start()
-    return {
+    return api_ok({
         "status": "ok" if (ocr_up and llm_up) else "starting",
         "ocr_server": ocr_up,
         "llm_server": pipeline.manager.healthy(settings.llm),
         "model_swap": settings.model_swap,
-    }
+    })
 
 
 @app.post("/extract", dependencies=[Depends(auth)])
@@ -166,7 +209,7 @@ def extract(
         except Exception:
             log.exception("job failed")
             raise HTTPException(500, "Processing failed; check server logs")
-        return _serialize_result(result)
+        return api_ok(_serialize_result(result))
 
 
 @app.post("/jobs/extract", dependencies=[Depends(check_ui_auth), Depends(auth)])
@@ -212,7 +255,7 @@ def create_extract_job(
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     threading.Thread(target=_run, daemon=True).start()
-    return {"job_id": job_id, "status": "running"}
+    return api_ok({"job_id": job_id, "status": "running"})
 
 
 @app.get("/jobs/{job_id}", dependencies=[Depends(check_ui_auth), Depends(auth)])
@@ -221,7 +264,7 @@ def get_job(job_id: str):
         job = JOBS.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    return job
+    return api_ok(job)
 
 
 @app.get("/outputs/{job_id}/{filename}", dependencies=[Depends(check_ui_auth)])

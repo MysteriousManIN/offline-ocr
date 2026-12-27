@@ -617,8 +617,11 @@
       setBanner("ok", "hourglass_top", "Starting OCR & LLM servers...");
       try {
         const resp = await fetch("/servers/start", { method: "POST" });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        const payload = await resp.json();
+        if (!resp.ok || !payload.success) {
+          throw new Error(payload.message || payload.error?.message || `HTTP ${resp.status}`);
+        }
+        const data = payload.data || {};
         serverHealth.model_swap = !!data.model_swap;
         applyHealth(data);
       } catch (err) {
@@ -665,15 +668,21 @@
         fd.append("visual", state.visual ? "true" : "false");
 
         const resp = await fetch("/jobs/extract", { method: "POST", body: fd });
-        const created = await resp.json();
-        if (!resp.ok) throw new Error(created.detail || `HTTP ${resp.status}`);
+        const createdPayload = await resp.json();
+        if (!resp.ok || !createdPayload.success) {
+          throw new Error(createdPayload.message || createdPayload.error?.message || `HTTP ${resp.status}`);
+        }
+        const jobId = createdPayload.data.job_id;
 
         let data = null;
         while (true) {
           await new Promise(r => setTimeout(r, 1500));
-          const poll = await fetch(`/jobs/${created.job_id}`);
-          const job = await poll.json();
-          if (!poll.ok) throw new Error(job.detail || `HTTP ${poll.status}`);
+          const poll = await fetch(`/jobs/${jobId}`);
+          const pollPayload = await poll.json();
+          if (!poll.ok || !pollPayload.success) {
+            throw new Error(pollPayload.message || pollPayload.error?.message || `HTTP ${poll.status}`);
+          }
+          const job = pollPayload.data;
           if (job.status === "running") {
             setBanner("ok", "hourglass_top", `${job.stage || "Processing..."} (${((performance.now() - t0) / 1000).toFixed(0)}s)`);
             continue;
