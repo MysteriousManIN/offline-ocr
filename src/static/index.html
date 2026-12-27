@@ -550,7 +550,7 @@
       addFiles(e.dataTransfer.files);
     });
 
-    // Live Server Status Polling
+    // Live Server Status via SSE (no repeated /health polling)
     function setBadge(el, online, label) {
       el.className = online
         ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/30 border border-secondary-fixed-dim text-on-secondary-fixed-variant font-label-md text-label-md"
@@ -558,41 +558,53 @@
       el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${online ? "bg-secondary" : "bg-outline"}"></span>${label}`;
     }
 
-    async function refreshHealth() {
-      try {
-        const r = await fetch("/health");
-        if (!r.ok) return;
-        const data = await r.json();
-        setBadge(document.getElementById("ocr-status"), !!data.ocr_server, "OCR Server");
-        setBadge(document.getElementById("llm-status"), !!data.llm_server, "LLM Server");
-      } catch (_) {}
-    }
-    refreshHealth();
-    setInterval(refreshHealth, 10000);
-
-    // Manual Start Servers button
+    const serverHealth = { ocr_server: false, llm_server: false, model_swap: false, waitingStart: false };
     const startServersBtn = document.getElementById("start-servers-btn");
     const startServersLabel = document.getElementById("start-servers-label");
+
+    function applyHealth(data) {
+      serverHealth.ocr_server = !!data.ocr_server;
+      serverHealth.llm_server = !!data.llm_server;
+      setBadge(document.getElementById("ocr-status"), serverHealth.ocr_server, "OCR Server");
+      setBadge(document.getElementById("llm-status"), serverHealth.llm_server, "LLM Server");
+      if (serverHealth.waitingStart && serverHealth.ocr_server && (serverHealth.model_swap || serverHealth.llm_server)) {
+        serverHealth.waitingStart = false;
+        startServersBtn.disabled = false;
+        startServersLabel.textContent = "Start Servers";
+        setBanner(
+          "ok",
+          "verified_user",
+          serverHealth.model_swap
+            ? "OCR Server started (MODEL_SWAP=true: LLM loads on demand)"
+            : "OCR & LLM servers are ready",
+        );
+      }
+    }
+
+    const healthSource = new EventSource("/health/stream");
+    healthSource.onmessage = event => {
+      try {
+        applyHealth(JSON.parse(event.data));
+      } catch (_) {}
+    };
+
+    // Manual Start Servers button (uses SSE updates instead of /health polling)
     startServersBtn.addEventListener("click", async () => {
       startServersBtn.disabled = true;
       startServersLabel.textContent = "Starting...";
+      serverHealth.waitingStart = true;
       setBanner("ok", "hourglass_top", "Starting OCR & LLM servers...");
       try {
         const resp = await fetch("/servers/start", { method: "POST" });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-        setBadge(document.getElementById("ocr-status"), !!data.ocr_server, "OCR Server");
-        setBadge(document.getElementById("llm-status"), !!data.llm_server, "LLM Server");
-        if (data.model_swap) {
-          setBanner("ok", "verified_user", "OCR Server started (MODEL_SWAP=true: LLM loads on demand)");
-        } else {
-          setBanner("ok", "verified_user", "OCR & LLM servers are ready");
-        }
+        serverHealth.model_swap = !!data.model_swap;
+        applyHealth(data);
       } catch (err) {
-        setBanner("err", "error", `Server start failed: ${err.message}`);
-      } finally {
+        serverHealth.waitingStart = false;
         startServersBtn.disabled = false;
         startServersLabel.textContent = "Start Servers";
+        setBanner("err", "error", `Server start failed: ${err.message}`);
       }
     });
 
@@ -630,9 +642,24 @@
         fd.append("ocr_mode", state.ocr_mode);
         fd.append("visual", state.visual ? "true" : "false");
 
-        const resp = await fetch("/extract", { method: "POST", body: fd });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        const resp = await fetch("/jobs/extract", { method: "POST", body: fd });
+        const created = await resp.json();
+        if (!resp.ok) throw new Error(created.detail || `HTTP ${resp.status}`);
+
+        let data = null;
+        while (true) {
+          await new Promise(r => setTimeout(r, 1500));
+          const poll = await fetch(`/jobs/${created.job_id}`);
+          const job = await poll.json();
+          if (!poll.ok) throw new Error(job.detail || `HTTP ${poll.status}`);
+          if (job.status === "running") {
+            setBanner("ok", "hourglass_top", `${job.stage || "Processing..."} (${((performance.now() - t0) / 1000).toFixed(0)}s)`);
+            continue;
+          }
+          if (job.status === "error") throw new Error(job.error || "Extraction failed");
+          data = job.result;
+          break;
+        }
 
         state.answer = data.answer || "";
         state.extracted = data.extracted || "";
@@ -685,7 +712,6 @@
         } else {
           setBanner("ok", "verified_user", `Processed ${state.files.length} file${state.files.length > 1 ? "s" : ""} locally in ${secs}s · No data left your machine`);
         }
-        refreshHealth();
       } catch (err) {
         setBanner("err", "error", `Error: ${err.message}`);
       } finally {

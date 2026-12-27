@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -192,6 +193,11 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     assert health.status_code == 200
     assert health.json() == {"status": "ok", "ocr_server": True, "llm_server": True}
 
+    sse = client.get("/health/stream?once=true")
+    assert sse.status_code == 200
+    assert "text/event-stream" in sse.headers["content-type"]
+    assert '"ocr_server": true' in sse.text
+
     start = client.post("/servers/start")
     assert start.status_code == 200
     assert start.json()["ocr_server"] is True and start.json()["llm_server"] is True
@@ -209,6 +215,21 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
 
     dl = client.get(body["files"][0]["url"])
     assert dl.status_code == 200
+
+    job_resp = client.post(
+        "/jobs/extract",
+        files=[("files", ("invoice.txt", b"Total: 42", "text/plain"))],
+        data={"prompt": "Extract total", "output_format": "json"},
+    )
+    assert job_resp.status_code == 200
+    job_id = job_resp.json()["job_id"]
+    for _ in range(50):
+        poll = client.get(f"/jobs/{job_id}").json()
+        if poll["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert poll["status"] == "done"
+    assert json.loads(poll["result"]["answer"]) == {"total": 42}
 
     ui_resp = client.get("/")
     assert ui_resp.status_code == 200

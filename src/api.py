@@ -1,12 +1,17 @@
-"""Single unified server: FastAPI (/health, /extract, /outputs) + Web UI (/) on one port."""
+"""Single unified server: FastAPI (/health, /extract, /jobs, /outputs) + Web UI (/) on one port."""
+import json
 import logging
 import secrets
+import shutil
 import tempfile
+import threading
+import time
+import uuid
 from pathlib import Path
 
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -25,6 +30,9 @@ OUTPUTS_DIR = (settings.data_dir / "outputs").resolve()
 app = FastAPI(title="Offline OCR API", docs_url=None, redoc_url=None)  # Disable CDN-hosted docs
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 basic_auth = HTTPBasic(auto_error=False)
+
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
 
 
 def auth(x_api_key: str = Header(default="")) -> None:
@@ -48,6 +56,33 @@ def check_ui_auth(credentials: HTTPBasicCredentials | None = Depends(basic_auth)
         )
 
 
+def _save_uploads(files: list[UploadFile], tmp_dir: Path) -> list[Path]:
+    paths, limit = [], settings.max_file_mb * 1024 * 1024
+    for n, upload in enumerate(files):
+        # Never trust client-supplied filenames as filesystem paths
+        name = Path((upload.filename or "file").replace("\\", "/")).name
+        folder = tmp_dir / str(n)
+        folder.mkdir()
+        target, size = folder / name, 0
+        with open(target, "wb") as out:
+            while block := upload.file.read(1 << 20):
+                size += len(block)
+                if size > limit:
+                    raise HTTPException(413, f"{name}: file exceeds {settings.max_file_mb} MB limit")
+                out.write(block)
+        paths.append(target)
+    return paths
+
+
+def _serialize_result(result) -> dict:
+    return {
+        "answer": result.answer,
+        "extracted": result.extracted,
+        "warnings": result.warnings,
+        "files": [{"name": f.name, "url": f"/outputs/{f.parent.name}/{f.name}"} for f in result.files],
+    }
+
+
 @app.get("/", response_class=HTMLResponse, dependencies=[Depends(check_ui_auth)])
 def index():
     return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
@@ -62,19 +97,52 @@ def health():
     }
 
 
+@app.get("/health/stream", dependencies=[Depends(check_ui_auth)])
+def health_stream(once: bool = False):
+    def _events():
+        last_state = None
+        last_ping = time.monotonic()
+        while True:
+            state = {
+                "ocr_server": pipeline.manager.healthy(settings.ocr),
+                "llm_server": pipeline.manager.healthy(settings.llm),
+            }
+            if state != last_state:
+                last_state = state
+                yield f"data: {json.dumps(state)}\n\n"
+                last_ping = time.monotonic()
+            elif time.monotonic() - last_ping >= 15:
+                yield ": keepalive\n\n"
+                last_ping = time.monotonic()
+            if once:
+                break
+            time.sleep(2)
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/servers/start", dependencies=[Depends(check_ui_auth)])
 def start_servers():
-    try:
-        with pipeline.lock:
-            pipeline.manager.ensure(settings.ocr)
-            if not settings.model_swap:
-                pipeline.manager.ensure(settings.llm)
-    except Exception as exc:
-        log.exception("failed to start llama-server")
-        raise HTTPException(500, str(exc))
+    ocr_up = pipeline.manager.healthy(settings.ocr)
+    llm_up = settings.model_swap or pipeline.manager.healthy(settings.llm)
+    if not (ocr_up and llm_up):
+        def _boot():
+            try:
+                with pipeline.lock:
+                    pipeline.manager.ensure(settings.ocr)
+                    if not settings.model_swap:
+                        pipeline.manager.ensure(settings.llm)
+            except Exception:
+                log.exception("failed to start llama-server")
+
+        threading.Thread(target=_boot, daemon=True).start()
     return {
-        "status": "ok",
-        "ocr_server": pipeline.manager.healthy(settings.ocr),
+        "status": "ok" if (ocr_up and llm_up) else "starting",
+        "ocr_server": ocr_up,
         "llm_server": pipeline.manager.healthy(settings.llm),
         "model_swap": settings.model_swap,
     }
@@ -89,20 +157,7 @@ def extract(
     visual: bool = Form(False),
 ):
     with tempfile.TemporaryDirectory(dir=settings.data_dir / "tmp") as tmp:
-        paths, limit = [], settings.max_file_mb * 1024 * 1024
-        for n, upload in enumerate(files):
-            # Never trust client-supplied filenames as filesystem paths
-            name = Path((upload.filename or "file").replace("\\", "/")).name
-            folder = Path(tmp) / str(n)
-            folder.mkdir()
-            target, size = folder / name, 0
-            with open(target, "wb") as out:
-                while block := upload.file.read(1 << 20):
-                    size += len(block)
-                    if size > limit:
-                        raise HTTPException(413, f"{name}: file exceeds {settings.max_file_mb} MB limit")
-                    out.write(block)
-            paths.append(target)
+        paths = _save_uploads(files, Path(tmp))
         try:
             result = pipeline.run(paths, prompt, output_format, ocr_mode, visual)
         except ValueError as exc:
@@ -110,12 +165,59 @@ def extract(
         except Exception:
             log.exception("job failed")
             raise HTTPException(500, "Processing failed; check server logs")
-        return {
-            "answer": result.answer,
-            "extracted": result.extracted,
-            "warnings": result.warnings,
-            "files": [{"name": f.name, "url": f"/outputs/{f.parent.name}/{f.name}"} for f in result.files],
-        }
+        return _serialize_result(result)
+
+
+@app.post("/jobs/extract", dependencies=[Depends(check_ui_auth), Depends(auth)])
+def create_extract_job(
+    files: list[UploadFile] = File(...),
+    prompt: str = Form(""),
+    output_format: str = Form("auto"),
+    ocr_mode: str = Form("auto"),
+    visual: bool = Form(False),
+):
+    job_id = uuid.uuid4().hex[:12]
+    tmp_dir = Path(tempfile.mkdtemp(dir=settings.data_dir / "tmp"))
+    try:
+        paths = _save_uploads(files, tmp_dir)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    with JOBS_LOCK:
+        if len(JOBS) > 50:
+            for old in list(JOBS)[: len(JOBS) - 50]:
+                JOBS.pop(old, None)
+        JOBS[job_id] = {"status": "running", "stage": "Queued...", "result": None, "error": None}
+
+    def _run():
+        try:
+            def _progress(msg: str):
+                with JOBS_LOCK:
+                    if job_id in JOBS:
+                        JOBS[job_id]["stage"] = msg
+
+            result = pipeline.run(paths, prompt, output_format, ocr_mode, visual, progress=_progress)
+            with JOBS_LOCK:
+                JOBS[job_id] = {"status": "done", "stage": "Completed", "result": _serialize_result(result), "error": None}
+        except Exception as exc:
+            log.exception("background job %s failed", job_id)
+            with JOBS_LOCK:
+                JOBS[job_id] = {"status": "error", "stage": "Failed", "result": None, "error": str(exc)}
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.get("/jobs/{job_id}", dependencies=[Depends(check_ui_auth), Depends(auth)])
+def get_job(job_id: str):
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
 
 
 @app.get("/outputs/{job_id}/{filename}", dependencies=[Depends(check_ui_auth)])
