@@ -234,6 +234,30 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     ui_resp = client.get("/")
     assert ui_resp.status_code == 200
     assert "Use Via API" in ui_resp.text and "curl -X POST" in ui_resp.text
+    assert "page_range" in ui_resp.text
     assert "Settings" not in ui_resp.text
     assert client.get("/static/vendor/fonts.css").status_code == 200
     assert client.get("/static/vendor/tailwind.js").status_code == 200
+
+
+def test_pdf_page_range_and_max_prompt_chars(pipeline, tmp_path):
+    doc = pymupdf.open()
+    for i in range(1, 5):
+        doc.new_page().insert_text((72, 72), f"Digital content on page {i} for range testing")
+    pdf_path = tmp_path / "four_pages.pdf"
+    doc.save(pdf_path)
+
+    res = pipeline.run([pdf_path], page_range="2, 4")
+    assert "page 2" in res.extracted and "page 4" in res.extracted
+    assert "page 1" not in res.extracted and "page 3" not in res.extracted
+
+    with pytest.raises(ValueError):
+        pipeline.run([pdf_path], page_range="3-1")
+
+    old_limit = pipeline.s.max_prompt_chars
+    pipeline.s.max_prompt_chars = 10
+    try:
+        with pytest.raises(ValueError, match="MAX_PROMPT_CHARS"):
+            pipeline.run([pdf_path], prompt="This prompt is definitely longer than 10 chars")
+    finally:
+        pipeline.s.max_prompt_chars = old_limit

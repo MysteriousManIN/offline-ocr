@@ -60,7 +60,13 @@ class Extractor:
         self.s = settings
         self.ocr = ocr
 
-    def extract(self, path: Path, ocr_mode: str = "auto", keep_images: bool = False) -> Extraction:
+    def extract(
+        self,
+        path: Path,
+        ocr_mode: str = "auto",
+        keep_images: bool = False,
+        page_range: str = "",
+    ) -> Extraction:
         """Extract content from a file. ocr_mode: auto | force | off."""
         path = Path(path)
         ext = path.suffix.lower()
@@ -69,18 +75,18 @@ class Extractor:
         if path.stat().st_size > self.s.max_file_mb * 1024 * 1024:
             raise ValueError(f"File exceeds {self.s.max_file_mb} MB limit")
         out = Extraction()
-        self._dispatch(path, ext, out, ocr_mode, keep_images)
+        self._dispatch(path, ext, out, ocr_mode, keep_images, page_range)
         if not out.segments:
             out.warnings.append(f"{path.name}: no text extracted")
         return out
 
-    def _dispatch(self, path, ext, out, mode, keep) -> None:
+    def _dispatch(self, path, ext, out, mode, keep, page_range="") -> None:
         if ext in LEGACY:
             with tempfile.TemporaryDirectory(dir=self.s.data_dir / "tmp") as tmp:
                 converted = self._convert(path, LEGACY[ext], Path(tmp))
-                self._dispatch(converted, converted.suffix, out, mode, keep)
+                self._dispatch(converted, converted.suffix, out, mode, keep, page_range)
         elif ext == ".pdf":
-            self._pdf(path, out, mode, keep)
+            self._pdf(path, out, mode, keep, page_range)
         elif ext in IMAGE_EXT:
             self._image(path, out, mode, keep)
         elif ext in {".docx", ".pptx", ".xlsx", ".xlsm"}:
@@ -156,13 +162,20 @@ class Extractor:
         return result
 
     # ---------- formats ----------
-    def _pdf(self, path, out, mode, keep) -> None:
+    def _pdf(self, path, out, mode, keep, page_range: str = "") -> None:
         with pymupdf.open(path) as doc:
             if doc.needs_pass:
                 raise ValueError("PDF is password protected")
-            if doc.page_count > self.s.max_pages:
-                out.warnings.append(f"{path.name}: processed {self.s.max_pages} of {doc.page_count} pages")
-            for i in range(min(doc.page_count, self.s.max_pages)):
+            if page_range.strip():
+                indices = parse_page_range(page_range, doc.page_count)
+                if len(indices) > self.s.max_pages:
+                    out.warnings.append(f"{path.name}: truncated to first {self.s.max_pages} selected pages")
+                    indices = indices[: self.s.max_pages]
+            else:
+                if doc.page_count > self.s.max_pages:
+                    out.warnings.append(f"{path.name}: processed {self.s.max_pages} of {doc.page_count} pages")
+                indices = list(range(min(doc.page_count, self.s.max_pages)))
+            for i in indices:
                 page, label = doc[i], f"page {i + 1}"
                 native = page.get_text("text").strip()
                 use_ocr = mode == "force" or (mode == "auto" and needs_ocr(page, native))
@@ -288,6 +301,32 @@ class Extractor:
 
             rows = ([convert(c) for c in sheet.row(i)] for i in range(sheet.nrows))
             out.add(f"sheet {sheet.name}", self._table(rows, out, sheet.name))
+
+
+def parse_page_range(spec: str, total_pages: int) -> list[int]:
+    """Parse 1-indexed page numbers/ranges like '1, 3-5' into sorted unique 0-indexed page numbers."""
+    pages: set[int] = set()
+    for part in spec.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            if not (bounds[0].strip().isdigit() and bounds[1].strip().isdigit()):
+                raise ValueError(f"Invalid page range: '{token}'")
+            start, end = int(bounds[0].strip()), int(bounds[1].strip())
+            if start < 1 or end < start:
+                raise ValueError(f"Invalid page range: '{token}'")
+            pages.update(p - 1 for p in range(start, min(end, total_pages) + 1))
+        else:
+            if not token.isdigit() or int(token) < 1:
+                raise ValueError(f"Invalid page number: '{token}'")
+            p = int(token)
+            if p <= total_pages:
+                pages.add(p - 1)
+    if not pages:
+        raise ValueError(f"No matching pages in range '{spec}' (PDF has {total_pages} pages)")
+    return sorted(pages)
 
 
 def needs_ocr(page, native: str) -> bool:

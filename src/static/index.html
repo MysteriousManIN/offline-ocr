@@ -182,6 +182,15 @@
           <textarea id="extraction-prompt" rows="4" placeholder="Extract invoice number, date, total, and line items table (leave empty for text extraction only)" class="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-outline focus:border-primary-container focus:ring-2 focus:ring-primary-container/20 focus:outline-none resize-y"></textarea>
         </div>
 
+        <!-- PDF Page Range -->
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <label class="font-label-md text-label-md text-on-surface-variant" for="page-range">PDF Page Range</label>
+            <span class="font-code-sm text-code-sm text-outline">optional</span>
+          </div>
+          <input id="page-range" type="text" placeholder="e.g. 1, 3-5 (all pages if empty)" class="w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-code-sm text-code-sm text-on-surface placeholder:text-outline focus:border-primary-container focus:ring-2 focus:ring-primary-container/20 focus:outline-none" />
+        </div>
+
         <!-- Output Format Selector Pills -->
         <div>
           <span class="block font-label-md text-label-md text-on-surface-variant mb-2">Output Format</span>
@@ -398,6 +407,18 @@
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
                   Enable visual mode to interpret signatures, stamps, and charts.
+                </td>
+              </tr>
+              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+                <td class="px-5 py-4 align-top">
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">page_range</code>
+                </td>
+                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">string</td>
+                <td class="px-5 py-4 align-top whitespace-nowrap">
+                  <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
+                </td>
+                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
+                  1-indexed PDF page number or range (e.g., <code>1</code>, <code>2-5</code>, <code>1,3,5-7</code>). Processes all pages when empty.
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -638,6 +659,7 @@
         const fd = new FormData();
         state.files.forEach(f => fd.append("files", f));
         fd.append("prompt", document.getElementById("extraction-prompt").value);
+        fd.append("page_range", document.getElementById("page-range").value);
         fd.append("output_format", state.output_format);
         fd.append("ocr_mode", state.ocr_mode);
         fd.append("visual", state.visual ? "true" : "false");

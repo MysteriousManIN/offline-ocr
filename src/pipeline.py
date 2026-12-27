@@ -54,11 +54,13 @@ class Pipeline:
         self.lock = threading.Lock()  # Serialize GPU jobs within a single process
 
     def run(self, files: list[Path], prompt: str = "", output_format: str = "auto",
-            ocr_mode: str = "auto", visual: bool = False, progress=None) -> Result:
+            ocr_mode: str = "auto", visual: bool = False, page_range: str = "", progress=None) -> Result:
         if not files:
             raise ValueError("No files uploaded")
         if output_format not in FORMATS or ocr_mode not in {"auto", "force", "off"}:
             raise ValueError("Invalid output_format or ocr_mode")
+        if self.s.max_prompt_chars and len(prompt.strip()) > self.s.max_prompt_chars:
+            raise ValueError(f"Prompt exceeds {self.s.max_prompt_chars} characters (MAX_PROMPT_CHARS)")
         say = progress or (lambda msg: log.info(msg))
         with self.lock:
             self._cleanup()
@@ -66,7 +68,7 @@ class Pipeline:
             warnings, segments, images = [], [], []
             for path in map(Path, files):
                 say(f"Extracting: {path.name}")
-                ex = self._extract(path, ocr_mode, visual)
+                ex = self._extract(path, ocr_mode, visual, page_range)
                 warnings += ex.warnings
                 segments += [Segment(f"{path.name} | {s.label}", s.text, s.method) for s in ex.segments]
                 images += [(f"{path.name} | {label}", img) for label, img in ex.images]
@@ -85,18 +87,19 @@ class Pipeline:
             return result
 
     # ---------- extraction with cache ----------
-    def _extract(self, path: Path, ocr_mode: str, visual: bool) -> Extraction:
+    def _extract(self, path: Path, ocr_mode: str, visual: bool, page_range: str = "") -> Extraction:
         digest = hashlib.sha256()
         with open(path, "rb") as f:
             while block := f.read(1 << 20):
                 digest.update(block)
-        digest.update(json.dumps([path.suffix.lower(), ocr_mode, self.s.ocr.model, self.s.ocr_prompt,
-                                  self.s.pdf_dpi, self.s.ocr_max_side, self.s.max_pages, self.s.max_rows]).encode())
+        digest.update(json.dumps([path.suffix.lower(), ocr_mode, page_range.strip(), self.s.ocr.model,
+                                  self.s.ocr_prompt, self.s.pdf_dpi, self.s.ocr_max_side,
+                                  self.s.max_pages, self.s.max_rows]).encode())
         cache = self.s.data_dir / "cache" / f"{digest.hexdigest()}.json"
         if cache.exists() and not visual:
             data = json.loads(cache.read_text(encoding="utf-8"))
             return Extraction([Segment(**s) for s in data["segments"]], data["warnings"])
-        ex = self.extractor.extract(path, ocr_mode, keep_images=visual)
+        ex = self.extractor.extract(path, ocr_mode, keep_images=visual, page_range=page_range)
         tmp = cache.with_suffix(".tmp")
         tmp.write_text(json.dumps({"segments": [vars(s) for s in ex.segments], "warnings": ex.warnings},
                                   ensure_ascii=False), encoding="utf-8")

@@ -155,11 +155,12 @@ def extract(
     output_format: str = Form("auto"),
     ocr_mode: str = Form("auto"),
     visual: bool = Form(False),
+    page_range: str = Form(""),
 ):
     with tempfile.TemporaryDirectory(dir=settings.data_dir / "tmp") as tmp:
         paths = _save_uploads(files, Path(tmp))
         try:
-            result = pipeline.run(paths, prompt, output_format, ocr_mode, visual)
+            result = pipeline.run(paths, prompt, output_format, ocr_mode, visual, page_range=page_range)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         except Exception:
@@ -175,6 +176,7 @@ def create_extract_job(
     output_format: str = Form("auto"),
     ocr_mode: str = Form("auto"),
     visual: bool = Form(False),
+    page_range: str = Form(""),
 ):
     job_id = uuid.uuid4().hex[:12]
     tmp_dir = Path(tempfile.mkdtemp(dir=settings.data_dir / "tmp"))
@@ -197,7 +199,9 @@ def create_extract_job(
                     if job_id in JOBS:
                         JOBS[job_id]["stage"] = msg
 
-            result = pipeline.run(paths, prompt, output_format, ocr_mode, visual, progress=_progress)
+            result = pipeline.run(
+                paths, prompt, output_format, ocr_mode, visual, page_range=page_range, progress=_progress
+            )
             with JOBS_LOCK:
                 JOBS[job_id] = {"status": "done", "stage": "Completed", "result": _serialize_result(result), "error": None}
         except Exception as exc:
@@ -234,7 +238,14 @@ def main() -> None:
             raise SystemExit("APP_HOST is exposed on network: set API_KEY in .env")
         if not (settings.ui_user and settings.ui_password):
             raise SystemExit("APP_HOST is exposed on network: set UI_USER and UI_PASSWORD in .env")
-    uvicorn.run(app, host=settings.host, port=settings.api_port)
+    print(f"Server running at http://{settings.host}:{settings.api_port}", flush=True)
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.api_port,
+        access_log=settings.access_log,
+        log_level=settings.console_log_level.lower(),
+    )
 
 
 if __name__ == "__main__":

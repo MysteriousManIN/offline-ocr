@@ -80,6 +80,7 @@ class Settings:
 
         self.max_file_mb = _int("MAX_FILE_MB", 100)
         self.max_pages = _int("MAX_PAGES", 200)
+        self.max_prompt_chars = _int("MAX_PROMPT_CHARS", 4000)
         self.max_rows = _int("MAX_ROWS_PER_SHEET", 20000)
         self.max_visual_pages = _int("MAX_VISUAL_PAGES", 4)
         self.pdf_dpi = _int("PDF_DPI", 200)
@@ -95,6 +96,8 @@ class Settings:
 
         self.data_dir = _path(_str("DATA_DIR", str(RUNTIME_DIR / "data")))
         self.retention_hours = _int("RETENTION_HOURS", 24)
+        self.console_log_level = _str("CONSOLE_LOG_LEVEL", "WARNING").upper()
+        self.access_log = _bool("ACCESS_LOG", False)
         for sub in ("cache", "outputs", "logs", "tmp"):
             (self.data_dir / sub).mkdir(parents=True, exist_ok=True)
 
@@ -121,18 +124,17 @@ class Settings:
 
 
 def setup_logging(settings: Settings) -> None:
-    handlers = [
-        logging.StreamHandler(),
-        RotatingFileHandler(
-            settings.data_dir / "logs" / "app.log",
-            maxBytes=5_000_000,
-            backupCount=3,
-            encoding="utf-8",
-        ),
-    ]
+    console = logging.StreamHandler()
+    console.setLevel(settings.console_log_level)
+    file_handler = RotatingFileHandler(
+        settings.data_dir / "logs" / "app.log",
+        maxBytes=5_000_000,
+        backupCount=3,
+        encoding="utf-8",
+    )
     logging.basicConfig(
         level=_str("LOG_LEVEL", "INFO").upper(),
-        handlers=handlers,
+        handlers=[console, file_handler],
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         force=True,
     )

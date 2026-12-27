@@ -14,6 +14,7 @@ def main() -> int:
     ap.add_argument("-p", "--prompt", default="")
     ap.add_argument("-f", "--format", choices=list(FORMATS), default="auto")
     ap.add_argument("--ocr", choices=["auto", "force", "off"], default="auto")
+    ap.add_argument("--pages", default="", help="PDF page number or range, e.g. '1, 3-5'")
     ap.add_argument("--visual", action="store_true")
     ap.add_argument("-o", "--out", type=Path, help="Copy output files into this directory")
     args = ap.parse_args()
@@ -22,7 +23,7 @@ def main() -> int:
     settings = Settings()
     setup_logging(settings)
     try:
-        result = Pipeline(settings).run(args.files, args.prompt, args.format, args.ocr, args.visual)
+        result = Pipeline(settings).run(args.files, args.prompt, args.format, args.ocr, args.visual, page_range=args.pages)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
