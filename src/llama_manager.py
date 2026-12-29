@@ -21,7 +21,21 @@ class LlamaManager:
         self.s = settings
         self.procs: dict[str, subprocess.Popen] = {}
         self.lock = threading.RLock()
+        self._mmproj_flag: str | None = None
         atexit.register(self.stop_all)
+
+    def _projector_flag(self, binary: str) -> str:
+        """Newer llama.cpp builds renamed --mmproj to --projector; detect from --help."""
+        if self._mmproj_flag is None:
+            self._mmproj_flag = "--mmproj"
+            try:
+                out = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=30)
+                help_text = out.stdout + out.stderr
+                if "--mmproj" not in help_text and "--projector" in help_text:
+                    self._mmproj_flag = "--projector"
+            except Exception:
+                pass
+        return self._mmproj_flag
 
     def healthy(self, spec: ModelSpec) -> bool:
         try:
@@ -53,7 +67,7 @@ class LlamaManager:
                     "Run 'python download_models.py' first."
                 )
         cmd = [
-            binary, "-m", spec.model, "--mmproj", spec.mmproj,
+            binary, "-m", spec.model, self._projector_flag(binary), spec.mmproj,
             "--host", "127.0.0.1", "--port", str(spec.port),
             "-c", str(spec.ctx), "-ngl", str(self.s.gpu_layers),
             "--parallel", "1", "--jinja",
