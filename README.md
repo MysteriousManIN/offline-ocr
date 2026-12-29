@@ -26,19 +26,23 @@ Prompt ---------------------------------------------> Qwen3.5 (:8082) -> Output 
 ocr/
 ├── .env.example          # Environment configuration template
 ├── .gitignore
-├── main.py               # Single unified server (FastAPI + Gradio UI on port 8000)
+├── main.py               # Single unified server (FastAPI API + static Web UI on port 8000)
 ├── cli.py                # CLI entrypoint
 ├── download_models.py    # One-time Hugging Face model downloader -> models/
+├── modal_app.py          # Modal live deployment (GPU web endpoint: deploy/run/stop)
 ├── requirements.txt
 ├── src/
 │   ├── __init__.py
-│   ├── config.py         # Settings loader & platform validation
+│   ├── config.py         # Settings loader, platform validation, 1 MB-truncate log handler
 │   ├── llama_manager.py  # llama-server process lifecycle & health checks
 │   ├── llm_client.py     # OpenAI-compatible HTTP client & image preprocessing
 │   ├── extractors.py     # PDF, image, Office, CSV, and text extractors
-│   ├── pipeline.py       # Caching, chunking/merging, and export generation
-│   ├── app.py            # Gradio UI builder
-│   ├── api.py            # FastAPI (/health, /extract) + mounted Gradio UI (/)
+│   ├── ratelimit.py      # In-memory /extract rate limiter (single-container deploys)
+│   ├── pipeline.py       # Caching, chunking/merging, exports (md/json/csv/toon/xlsx)
+│   ├── api.py            # FastAPI (/health, /extract with auth+rate limit, /jobs) + Web UI (/)
+│   ├── static/           # Web UI served at /
+│   │   ├── index.html    # Workspace + Use Via API pages (auto base URL)
+│   │   └── vendor/       # Vendored CSS/fonts (no CDN)
 │   └── runtime/          # Single runtime directory for binaries, models, and data
 │       ├── bin/llama/    # Local llama-server binary & runtime libraries
 │       ├── models/       # Local GGUF models & manifest.json
@@ -46,7 +50,8 @@ ocr/
 ├── scripts/
 │   ├── setup.sh          # Unified Bash setup (Windows Git Bash & Linux)
 │   ├── setup_windows.ps1 # PowerShell setup (Windows)
-│   └── setup_linux.sh    # Linux source-build setup
+│   ├── setup_linux.sh    # Linux source-build setup
+│   └── start.sh          # Start the unified server
 └── tests/
     └── test_pipeline.py  # Offline test suite using a mock llama-server
 ```
