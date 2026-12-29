@@ -165,6 +165,121 @@ Select **Runtime → Change runtime type → T4 GPU**, then run:
            break
    ```
 
+### Modal (live deploy)
+
+Live deployment on a Modal GPU from `modal_app.py` at the project root. The FastAPI
+app runs as a single-container ASGI web endpoint; a recent official CUDA `llama.cpp`
+image (`full-cuda-b11206`, pinned in `modal_app.py`) supplies `llama-server` with
+multimodal support, and the GGUF models are downloaded once into a Modal Volume
+(`offline-ocr-runtime`) and reused by every later deploy. The local Windows `.env`
+and `src/runtime/` (Windows binaries/models) are never shipped.
+
+> **Auth is off by default:** no Modal Secret is attached, so no API key or UI
+> username/password is needed. The live URL is therefore **public — anyone with the
+> link can call `/extract` and burn your GPU credits.** Do not share the URL publicly.
+> To enable auth later, create a secret and attach it in `modal_app.py` (see the
+> comment there):
+> `modal secret create offline-ocr-secrets API_KEY=<strong-random> UI_USER=<user> UI_PASSWORD=<strong-password>`
+
+All commands run from the project root. On Windows use the project-local CLI:
+`.venv\Scripts\modal ...` (on Linux/macOS: `.venv/bin/modal ...`).
+
+#### 1. One-time setup
+
+```bash
+# Install the Modal CLI into this project's venv only (not globally)
+.venv/Scripts/python -m pip install modal   # Windows; Linux: .venv/bin/python -m pip install modal
+
+# Login once (opens browser)
+modal setup
+```
+
+#### 2. Deploy (go live)
+
+```bash
+modal deploy modal_app.py
+```
+
+- First deploy builds the image and downloads ~6 GB of models into the Volume:
+  expect 10-20 minutes. Later deploys reuse the cached image and Volume (seconds).
+- On success Modal prints the live URL, e.g.
+  `https://<workspace>--offline-ocr-web.<region>.modal.run`
+- Open the URL in a browser. The first visit is a cold start: the container starts
+  and both models load into VRAM (~30-60 seconds). The UI then opens directly (no
+  login). Use **Start Servers** in the UI if the servers are not up yet.
+- Quick health check:
+
+  ```bash
+  curl https://<workspace>--offline-ocr-web.<region>.modal.run/health
+  # {"success":true,"data":{"status":"ok","ocr_server":true,"llm_server":true}}
+  ```
+
+#### 3. Run (temporary dev deployment + smoke test)
+
+```bash
+modal run modal_app.py
+```
+
+`modal run` creates a temporary **dev** deployment (`...-web-dev....modal.run`),
+prints its URL, and the built-in smoke test polls `/health` until both
+`llama-server` processes report ready. Press `Ctrl+C` to end the run — the dev
+endpoint is torn down with it (the Volume/model cache persists). Use `modal run`
+only for testing; use `modal deploy` (step 2) for the permanent live URL.
+
+#### 4. Stop (pause billing — does NOT delete anything)
+
+```bash
+modal app list                    # find the app whose State is "deployed", note its ID
+modal app stop <APP_ID> -y        # e.g. modal app stop ap-... -y
+```
+
+Stopping terminates the running container(s) immediately, so GPU billing stops.
+Nothing is deleted: your code, the built image, and the Volume (models + extraction
+cache) all remain, and the same URL can be brought back with step 5. Only minimal
+storage for the retained image/Volume may accrue while stopped.
+
+> Even without stopping, billing cannot run away forever: `min_containers=0`, so
+> after the last request the container idles for `scaledown_window` (10 minutes)
+> and then shuts down by itself. Stop explicitly when you want billing to end
+> right away.
+
+#### 5. Re-run (start again after stop)
+
+```bash
+modal deploy modal_app.py
+```
+
+Same command as step 2 — the app comes back at the **same URL**. Because the image
+and Volume are cached, this takes under a minute; the first request pays a cold
+start while the models reload into VRAM (~30-60 seconds), after which it is warm
+for the next 10 minutes of activity.
+
+#### Configuration
+
+At the top of `modal_app.py`:
+
+- `GPU = "T4"` (16 GB; fits the `lite` profile). `"L4"`/`"A10G"` (24 GB) are faster
+  but capacity can be unavailable in some regions — if the container never starts,
+  `modal app logs offline-ocr` shows `waiting to be scheduled on a GPU_<type> worker`;
+  change `GPU` and redeploy.
+- `PROFILE = "lite"` (Qwen3.5-4B; `"t4"` = 9B, needs a 24 GB GPU).
+- Scaling is pinned to `max_containers=1` because `/jobs` state is in-memory;
+  requests run concurrently but extraction itself is serialized by the pipeline lock.
+- `min_containers=0` means pay-per-use with a cold start after idle. Set
+  `min_containers=1` only if you accept 24/7 GPU billing for zero-latency starts.
+
+#### Notes & troubleshooting
+
+- Legacy Office formats (`.doc`, `.odt`, ...) are skipped on Modal (no LibreOffice
+  in the image); all other formats work as locally.
+- Extraction cache and outputs persist in the `offline-ocr-runtime` Volume
+  (`/runtime/data`), with the existing 24 h retention cleanup.
+- Logs: `modal app logs offline-ocr` (on Windows PowerShell, prefix with
+  `$env:PYTHONIOENCODING="utf-8";` to avoid console encoding errors).
+  `modal volume ls offline-ocr-runtime` lists cached models.
+- If OCR/LLM servers stay down, check the logs first — `llama-server` must accept
+  the `--mmproj` flag (needs a recent build; that is why `full-cuda-b11206` is pinned).
+
 ### API Example
 
 ```bash
