@@ -1,6 +1,6 @@
 # Offline OCR + Prompt Extraction
 
-Fully offline document OCR and prompt-based data extraction powered by Python and `llama-server` (`llama.cpp`). Upload PDFs, images, Word, Excel, PowerPoint, or plain text files, provide an extraction prompt, and receive structured output (Markdown, text, JSON, CSV, and Excel `.xlsx`).
+Fully offline document OCR and prompt-based data extraction powered by Python and `llama-server` (`llama.cpp`). Upload PDFs, images, Word, Excel, PowerPoint, or plain text files, provide an extraction prompt, and receive structured output (Markdown, text, JSON, CSV, TOON, and Excel `.xlsx`).
 
 Internet access is required only during the initial setup to install Python dependencies, download `llama-server`, and fetch the GGUF models.
 
@@ -11,7 +11,7 @@ Upload -> Extractor ----------------------------------> Extracted text --+
           | digital PDF / Office / text: direct read (fast, exact)       |
           | scan / photo / embedded image: GLM-OCR (llama-server :8081)  |
                                                                          v
-Prompt ---------------------------------------------> Qwen3.5 (:8082) -> Output (md / json / csv / xlsx)
+Prompt ---------------------------------------------> Qwen3.5 (:8082) -> Output (md / json / csv / toon / xlsx)
 ```
 
 - **OCR model**: `ggml-org/GLM-OCR-GGUF` (`Q8_0` + `mmproj`)
@@ -174,12 +174,12 @@ multimodal support, and the GGUF models are downloaded once into a Modal Volume
 (`offline-ocr-runtime`) and reused by every later deploy. The local Windows `.env`
 and `src/runtime/` (Windows binaries/models) are never shipped.
 
-> **Auth is off by default:** no Modal Secret is attached, so no API key or UI
-> username/password is needed. The live URL is therefore **public — anyone with the
-> link can call `/extract` and burn your GPU credits.** Do not share the URL publicly.
-> To enable auth later, create a secret and attach it in `modal_app.py` (see the
-> comment there):
-> `modal secret create offline-ocr-secrets API_KEY=<strong-random> UI_USER=<user> UI_PASSWORD=<strong-password>`
+> **Auth is on:** `/extract` requires an API key, and the website requires the
+> same username/password (HTTP Basic). The API key is
+> **Base64(`username:password`)** — clients send it as `X-API-Key: <base64>` or as
+> standard HTTP Basic credentials (Postman "Basic Auth" tab). Create the secret
+> before deploying (step 1). Note Base64 is encoding, not encryption — treat the
+> key like a password and distribute it only to your own applications/users.
 
 All commands run from the project root. On Windows use the project-local CLI:
 `.venv\Scripts\modal ...` (on Linux/macOS: `.venv/bin/modal ...`).
@@ -192,6 +192,12 @@ All commands run from the project root. On Windows use the project-local CLI:
 
 # Login once (opens browser)
 modal setup
+
+# Create the auth secret (API key is derived as Base64("username:password"))
+modal secret create offline-ocr-secrets UI_USER=<username> UI_PASSWORD=<password>
+# Generate your API key value with:
+#   PowerShell: [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("username:password"))
+#   Python:     python -c "import base64; print(base64.b64encode(b'username:password').decode())"
 ```
 
 #### 2. Deploy (go live)
@@ -204,9 +210,9 @@ modal deploy modal_app.py
   expect 10-20 minutes. Later deploys reuse the cached image and Volume (seconds).
 - On success Modal prints the live URL, e.g.
   `https://<workspace>--offline-ocr-web.<region>.modal.run`
-- Open the URL in a browser. The first visit is a cold start: the container starts
-  and both models load into VRAM (~30-60 seconds). The UI then opens directly (no
-  login). Use **Start Servers** in the UI if the servers are not up yet.
+- Open the URL in a browser and log in with the secret username/password. The
+  first visit is a cold start: the container starts and both models load into
+  VRAM (~30-60 seconds). Use **Start Servers** in the UI if the servers are not up yet.
 - Quick health check:
 
   ```bash
@@ -272,8 +278,16 @@ At the top of `modal_app.py`:
 
 - Legacy Office formats (`.doc`, `.odt`, ...) are skipped on Modal (no LibreOffice
   in the image); all other formats work as locally.
-- Extraction cache and outputs persist in the `offline-ocr-runtime` Volume
-  (`/runtime/data`), with the existing 24 h retention cleanup.
+- After every extraction (success **and** error) the uploaded temp files/folders
+  and the generated outputs folder are deleted immediately; only the extraction
+  cache (`data/cache`, hash-keyed) is retained. External clients must use the
+  `answer` returned in the response — there is no later file download.
+- `/extract` is rate limited per API-key identity / IP (in-memory, single
+  container): `EXTRACT_RATE_PER_MINUTE`, `EXTRACT_MAX_CONCURRENT_PER_KEY`,
+  `EXTRACT_MAX_QUEUED`, `AUTH_MAX_ATTEMPTS_PER_MINUTE_IP`. Over-limit requests
+  get `429` with `Retry-After` and `X-RateLimit-*` headers.
+- Log files are capped at `LOG_MAX_BYTES` (default 1 MB): once exceeded the file
+  is emptied and logging continues (no rotated backup files).
 - Logs: `modal app logs offline-ocr` (on Windows PowerShell, prefix with
   `$env:PYTHONIOENCODING="utf-8";` to avoid console encoding errors).
   `modal volume ls offline-ocr-runtime` lists cached models.
@@ -289,7 +303,45 @@ curl -X POST http://127.0.0.1:8000/extract \
   -F "output_format=json"
 ```
 
-If `API_KEY` is set in `.env`, pass `-H "X-API-Key: YOUR_KEY"`.
+#### External applications (`/extract` contract)
+
+`/extract` is synchronous: the same HTTP response returns the result on success
+or the error otherwise — no polling, no webhooks. Set your HTTP client timeout
+well above the worst-case extraction time (scanned PDFs can take minutes; the
+server-side function timeout is 30 minutes).
+
+Auth (when `API_KEY` or `UI_USER`/`UI_PASSWORD` is set): pass the API key
+`X-API-Key: <base64(username:password)>`, or use HTTP Basic Auth with the same
+username/password (Postman: Authorization tab → Basic Auth):
+
+```bash
+# API-key style
+curl -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
+  -H "X-API-Key: BASE64_USERNAME_PASSWORD" \
+  -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
+
+# Basic Auth style (Postman users)
+curl -u username:password -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
+  -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
+```
+
+| Status | Meaning |
+|---|---|
+| `200` | Success: `{"success":true,"data":{"answer":"..."}}` |
+| `400` | Invalid input / unsupported file / processing input error |
+| `401` | Missing or wrong API key / credentials |
+| `413` | File exceeds `MAX_FILE_MB` |
+| `429` | Rate limit exceeded — back off for `Retry-After` seconds |
+| `500` | Processing failed on the server |
+
+Rate limiting is per API-key identity (falling back to IP) and also caps global
+queued extractions; see `EXTRACT_*` and `AUTH_MAX_ATTEMPTS_PER_MINUTE_IP` in
+`.env.example`. Uploads and generated output files are deleted immediately
+after the response (success or error) — use the `answer` in the response body.
+
+If `API_KEY` is set in `.env`, pass `-H "X-API-Key: YOUR_KEY"`. When only
+`UI_USER`/`UI_PASSWORD` are set, the expected key is derived automatically as
+Base64(`username:password`).
 
 ### CLI Usage
 

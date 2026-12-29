@@ -59,6 +59,9 @@ def fake_server_env(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         for key, value in {
             "APP_PLATFORM": "windows" if os.name == "nt" else "linux",
+            "UI_USER": "",  # isolate from the developer's local .env auth settings
+            "UI_PASSWORD": "",
+            "API_KEY": "",
             "LLAMA_AUTOSTART": "false",
             "OCR_PORT": port,
             "LLM_PORT": port,
@@ -140,6 +143,14 @@ def test_prompt_json_output(pipeline, tmp_path):
     assert json.loads(result.answer) == {"total": 42}
     assert "answer.json" in [f.name for f in result.files]
     assert "Extract total" in SEEN[-1] and "Total: 42" in SEEN[-1]
+
+
+def test_toon_output_format(pipeline, tmp_path):
+    (tmp_path / "a.txt").write_text("items", encoding="utf-8")
+    result = pipeline.run([tmp_path / "a.txt"], "Extract table", "toon")
+    toon_file = next(f for f in result.files if f.name == "answer.toon")
+    assert toon_file.read_text(encoding="utf-8") == result.answer
+    assert "TOON format only" in SEEN[-1]
 
 
 def test_table_export_blocks_formulas(pipeline, tmp_path):
@@ -279,3 +290,103 @@ def test_pdf_page_range_and_max_prompt_chars(pipeline, tmp_path):
             pipeline.run([pdf_path], prompt="This prompt is definitely longer than 10 chars")
     finally:
         pipeline.s.max_prompt_chars = old_limit
+
+
+def test_api_key_derived_from_credentials(tmp_path, monkeypatch):
+    import base64
+
+    from src.config import Settings
+
+    monkeypatch.setenv("APP_PLATFORM", "windows" if os.name == "nt" else "linux")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("UI_USER", "alice")
+    monkeypatch.setenv("UI_PASSWORD", "wonder")
+    monkeypatch.delenv("API_KEY", raising=False)
+    settings = Settings()
+    assert settings.api_key == base64.b64encode(b"alice:wonder").decode()
+
+
+def test_log_handler_truncates_at_max_bytes(tmp_path):
+    import logging
+
+    from src.config import TruncatingFileHandler
+
+    target = tmp_path / "app.log"
+    handler = TruncatingFileHandler(target, maxBytes=300, backupCount=0, encoding="utf-8")
+    logger = logging.getLogger("test-truncate")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        for i in range(50):
+            logger.info("line-%03d-%s", i, "x" * 40)
+        handler.flush()
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    assert target.stat().st_size <= 400  # rollover emptied it; only tail records remain
+    assert "line-049" in target.read_text(encoding="utf-8")
+    assert [p.name for p in tmp_path.iterdir()] == ["app.log"]  # no rotated backups
+
+
+def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
+    import base64
+
+    from src import api
+    from src.ratelimit import RateLimiter
+
+    key = base64.b64encode(b"alice:wonder").decode()
+    monkeypatch.setattr(api.settings, "ui_user", "alice")
+    monkeypatch.setattr(api.settings, "ui_password", "wonder")
+    monkeypatch.setattr(api.settings, "api_key", key)
+    monkeypatch.setattr(
+        api, "limiter", RateLimiter(per_minute=2, max_concurrent_per_key=3, max_queued=100, auth_per_minute_ip=10)
+    )
+    client = TestClient(api.app)
+    data_dir = api.settings.data_dir
+
+    def snapshot():
+        return (
+            {p.name for p in (data_dir / "outputs").iterdir()},
+            {p.name for p in (data_dir / "tmp").iterdir()},
+        )
+
+    def post(**kwargs):
+        return client.post(
+            "/extract",
+            files=[("files", ("invoice.txt", b"Total: 42", "text/plain"))],
+            data={"prompt": "Extract total", "output_format": "json"},
+            **kwargs,
+        )
+
+    before = snapshot()
+    assert post().status_code == 401  # no credentials
+    assert post(headers={"X-API-Key": "wrong"}).status_code == 401
+    assert snapshot() == before
+
+    ok = post(headers={"X-API-Key": key})
+    assert ok.status_code == 200 and ok.json()["data"]["answer"] == '{"total":42}'
+    assert snapshot() == before  # uploads temp + outputs folder removed after success
+
+    basic = post(auth=("alice", "wonder"))
+    assert basic.status_code == 200
+    assert snapshot() == before
+
+    limited = post(headers={"X-API-Key": key})  # 3rd admission within the minute
+    assert limited.status_code == 429
+    assert limited.headers.get("retry-after")
+    assert limited.headers.get("x-ratelimit-limit") == "2"
+    assert snapshot() == before
+
+    # Error path also cleans up (unsupported file -> 400, nothing left behind)
+    monkeypatch.setattr(
+        api, "limiter", RateLimiter(per_minute=60, max_concurrent_per_key=3, max_queued=100, auth_per_minute_ip=10)
+    )
+    bad = client.post(
+        "/extract",
+        files=[("files", ("x.exe", b"MZ", "application/octet-stream"))],
+        data={},
+        headers={"X-API-Key": key},
+    )
+    assert bad.status_code == 400
+    assert snapshot() == before

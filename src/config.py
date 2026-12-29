@@ -1,4 +1,5 @@
 """All settings loaded from .env. Platform (windows/linux) is resolved and validated here."""
+import base64
 import json
 import logging
 import os
@@ -92,6 +93,16 @@ class Settings:
         self.ui_user = _str("UI_USER")
         self.ui_password = _str("UI_PASSWORD")
         self.api_key = _str("API_KEY")
+        if not self.api_key and self.ui_user and self.ui_password:
+            # API key is Base64("username:password") unless set explicitly
+            self.api_key = base64.b64encode(f"{self.ui_user}:{self.ui_password}".encode()).decode()
+        # Rate limiting for /extract (in-memory; valid for single-container deploys)
+        self.extract_rate_per_minute = _int("EXTRACT_RATE_PER_MINUTE", 20)
+        self.extract_max_concurrent_per_key = _int("EXTRACT_MAX_CONCURRENT_PER_KEY", 3)
+        self.extract_max_queued = _int("EXTRACT_MAX_QUEUED", 100)
+        self.auth_max_attempts_per_minute_ip = _int("AUTH_MAX_ATTEMPTS_PER_MINUTE_IP", 10)
+        self.sync_threadpool = _int("SYNC_THREADPOOL", 256)
+        self.log_max_bytes = _int("LOG_MAX_BYTES", 1_000_000)
         self.share = _bool("GRADIO_SHARE", False)
 
         self.data_dir = _path(_str("DATA_DIR", str(RUNTIME_DIR / "data")))
@@ -123,13 +134,27 @@ class Settings:
         )
 
 
+class TruncatingFileHandler(RotatingFileHandler):
+    """Single log file capped at maxBytes: rollover empties it instead of rotating backups."""
+
+    def doRollover(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        with open(self.baseFilename, "w", encoding=self.encoding or "utf-8"):
+            pass  # truncate to empty; logging resumes into the fresh file
+        self.mode = "a"
+        if not self.delay:
+            self.stream = self._open()
+
+
 def setup_logging(settings: Settings) -> None:
     console = logging.StreamHandler()
     console.setLevel(settings.console_log_level)
-    file_handler = RotatingFileHandler(
+    file_handler = TruncatingFileHandler(
         settings.data_dir / "logs" / "app.log",
-        maxBytes=5_000_000,
-        backupCount=3,
+        maxBytes=settings.log_max_bytes,
+        backupCount=0,
         encoding="utf-8",
     )
     logging.basicConfig(

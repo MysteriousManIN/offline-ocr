@@ -3,7 +3,12 @@
 Deploy (first time):
     pip install modal
     modal setup                      # browser login, once
-    modal deploy modal_app.py        # no-auth: no API key / UI credentials needed
+    modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>
+    modal deploy modal_app.py
+
+Auth: /extract requires X-API-Key (Base64 of "username:password", derived in
+src/config.py) or HTTP Basic with the same credentials. In-memory rate limiting
+is valid because max_containers=1 (single GPU container).
 
 Architecture note: /jobs state and the extraction cache live in one container,
 so max_containers=1 is deliberate (sticky single container, concurrent inputs).
@@ -23,11 +28,10 @@ CODE_PATH = "/workspace"
 LLAMA_BIN = "/usr/local/bin/llama-server"
 
 models_volume = modal.Volume.from_name("offline-ocr-runtime", create_if_missing=True)
-# No-auth deployment: no Secret attached, so API_KEY/UI_USER/UI_PASSWORD are unset
-# and src/api.py lets every request through. WARNING: the URL is public — anyone
-# can use the API and burn GPU credits. To re-enable auth, create the secret
-# (`modal secret create offline-ocr-secrets API_KEY=... UI_USER=... UI_PASSWORD=...`)
-# and add secrets=[modal.Secret.from_name("offline-ocr-secrets")] to both functions below.
+# Create before deploying:
+#   modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>
+# API_KEY is derived as Base64("username:password") unless set explicitly.
+app_secret = modal.Secret.from_name("offline-ocr-secrets")
 
 
 # Fallback for the build container, which imports this file from /root without
@@ -127,6 +131,7 @@ image = (
     .run_function(
         _download_models,
         volumes={VOLUME_PATH: models_volume},
+        secrets=[app_secret],
         timeout=2 * 60 * MINUTES,
         cpu=8,
     )
@@ -152,13 +157,14 @@ def _warmup() -> None:
 @app.function(
     image=image,
     gpu=GPU,
+    secrets=[app_secret],
     volumes={VOLUME_PATH: models_volume},
     timeout=30 * MINUTES,        # max extraction time per request
     scaledown_window=10 * MINUTES,  # keep GPU warm 10 min after last request
     min_containers=0,            # 0 = pay-per-use (cold start on first visit)
-    max_containers=1,            # in-memory /jobs state requires a single container
+    max_containers=1,            # single GPU; rate-limit/job state is in-memory here
 )
-@modal.concurrent(max_inputs=20)
+@modal.concurrent(max_inputs=256)  # held sync /extract connections (threadpool matches)
 @modal.asgi_app()
 def web():
     from src.api import app as fastapi_app
