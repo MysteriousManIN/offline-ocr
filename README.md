@@ -293,6 +293,17 @@ At the top of `modal_app.py`:
   `modal volume ls offline-ocr-runtime` lists cached models.
 - If OCR/LLM servers stay down, check the logs first — `llama-server` must accept
   the `--mmproj` flag (needs a recent build; that is why `full-cuda-b11206` is pinned).
+- Delete auth credentials (removes username/password and the derived API key):
+
+  ```bash
+  modal secret delete offline-ocr-secrets
+  ```
+
+  Warning: `modal_app.py` attaches this secret to both functions, so after deleting
+  it the next `modal deploy` will fail until you either recreate the secret
+  (step 1) or remove `app_secret`/`secrets=[app_secret]` from `modal_app.py`
+  and redeploy to run without auth. To only rotate credentials, overwrite in
+  place instead: `modal secret create offline-ocr-secrets --force UI_USER=... UI_PASSWORD=...`
 
 ### API Example
 
