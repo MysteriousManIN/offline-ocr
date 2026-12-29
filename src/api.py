@@ -1,4 +1,5 @@
 """Single unified server: FastAPI (/health, /extract, /jobs, /outputs) + Web UI (/) on one port."""
+import base64
 import json
 import logging
 import secrets
@@ -9,8 +10,9 @@ import time
 import uuid
 from pathlib import Path
 
+import anyio
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -19,17 +21,64 @@ from fastapi.staticfiles import StaticFiles
 
 from src.config import Settings, setup_logging
 from src.pipeline import Pipeline
+from src.ratelimit import RateLimiter
 
 settings = Settings()
 setup_logging(settings)
 pipeline = Pipeline(settings)
 log = logging.getLogger("api")
+limiter = RateLimiter(
+    settings.extract_rate_per_minute,
+    settings.extract_max_concurrent_per_key,
+    settings.extract_max_queued,
+    settings.auth_max_attempts_per_minute_ip,
+)
+
+# Cached llama health: refreshed in one background thread so /health (and SSE)
+# never hammer llama-server per request.
+_STATUS: dict[str, bool] = {"ocr_server": False, "llm_server": False}
+_STATUS_LOCK = threading.Lock()
+
+
+def _refresh_status() -> dict:
+    state = {
+        "ocr_server": pipeline.manager.healthy(settings.ocr),
+        "llm_server": pipeline.manager.healthy(settings.llm),
+    }
+    with _STATUS_LOCK:
+        _STATUS.update(state)
+    return state
+
+
+def _status_loop() -> None:
+    while True:
+        _refresh_status()
+        time.sleep(5)
+
+
+_refresh_status()
+threading.Thread(target=_status_loop, daemon=True).start()
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_INDEX = STATIC_DIR / "index.html"
 
 app = FastAPI(title="Offline OCR API", docs_url=None, redoc_url=None)  # Disable CDN-hosted docs
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+class _ThreadpoolMiddleware:
+    """Sync endpoints (held /extract requests) need more than Starlette's 40 threads."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and settings.sync_threadpool > 0:
+            anyio.to_thread.current_default_thread_limiter().total_tokens = settings.sync_threadpool
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_ThreadpoolMiddleware)
 
 
 class CachedStaticFiles(StaticFiles):
@@ -89,9 +138,38 @@ def unhandled_exception_handler(_: Request, exc: Exception):
     )
 
 
-def auth(x_api_key: str = Header(default="")) -> None:
-    if settings.api_key and not secrets.compare_digest(x_api_key.encode(), settings.api_key.encode()):
-        raise HTTPException(401, "Invalid API key")
+def auth(
+    request: Request,
+    credentials: HTTPBasicCredentials | None = Depends(basic_auth),
+) -> str | None:
+    """Accept HTTP Basic credentials: Authorization: Basic Base64("username:password").
+
+    Returns the caller identity used for rate limiting; None when auth is unset.
+    """
+    if not settings.api_key and not (settings.ui_user and settings.ui_password):
+        return None
+    if credentials:
+        pair = f"{credentials.username}:{credentials.password}"
+        encoded = base64.b64encode(pair.encode()).decode()
+        if settings.api_key and (
+            secrets.compare_digest(pair.encode(), settings.api_key.encode())
+            or secrets.compare_digest(encoded.encode(), settings.api_key.encode())
+        ):
+            return credentials.username
+        if (
+            settings.ui_user
+            and settings.ui_password
+            and secrets.compare_digest(credentials.username.encode(), settings.ui_user.encode())
+            and secrets.compare_digest(credentials.password.encode(), settings.ui_password.encode())
+        ):
+            return credentials.username
+    ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = limiter.record_auth_failure(ip)
+    if not allowed:
+        raise HTTPException(
+            429, "Too many failed authentication attempts", headers={"Retry-After": str(retry_after)}
+        )
+    raise HTTPException(401, "Invalid credentials")
 
 
 def check_ui_auth(credentials: HTTPBasicCredentials | None = Depends(basic_auth)) -> None:
@@ -139,11 +217,9 @@ def index():
 
 @app.get("/health")
 def health():
-    return api_ok({
-        "status": "ok",
-        "ocr_server": pipeline.manager.healthy(settings.ocr),
-        "llm_server": pipeline.manager.healthy(settings.llm),
-    })
+    with _STATUS_LOCK:
+        state = dict(_STATUS)
+    return api_ok({"status": "ok", **state})
 
 
 @app.get("/health/stream", dependencies=[Depends(check_ui_auth)])
@@ -152,10 +228,8 @@ def health_stream(once: bool = False):
         last_state = None
         last_ping = time.monotonic()
         while True:
-            state = {
-                "ocr_server": pipeline.manager.healthy(settings.ocr),
-                "llm_server": pipeline.manager.healthy(settings.llm),
-            }
+            with _STATUS_LOCK:
+                state = dict(_STATUS)
             if state != last_state:
                 last_state = state
                 yield f"data: {json.dumps(state)}\n\n"
@@ -197,25 +271,50 @@ def start_servers():
     })
 
 
-@app.post("/extract", dependencies=[Depends(auth)])
+@app.post("/extract")
 def extract(
+    request: Request,
     files: list[UploadFile] = File(...),
     prompt: str = Form(""),
     output_format: str = Form("auto"),
     ocr_mode: str = Form("auto"),
     visual: bool = Form(False),
     page_range: str = Form(""),
+    identity: str | None = Depends(auth),
 ):
-    with tempfile.TemporaryDirectory(dir=settings.data_dir / "tmp") as tmp:
-        paths = _save_uploads(files, Path(tmp))
-        try:
-            result = pipeline.run(paths, prompt, output_format, ocr_mode, visual, page_range=page_range)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
-        except Exception:
-            log.exception("job failed")
-            raise HTTPException(500, "Processing failed; check server logs")
-        return api_ok(_serialize_result(result))
+    ip = request.client.host if request.client else "unknown"
+    who = identity or ip
+    allowed, retry_after, remaining = limiter.admit(who)
+    if not allowed:
+        raise HTTPException(
+            429,
+            "Rate limit exceeded; retry later",
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(limiter.per_minute),
+                "X-RateLimit-Remaining": str(remaining),
+            },
+        )
+    outputs_folder: Path | None = None
+    try:
+        # TemporaryDirectory removes the upload files/folders on exit, success or error.
+        with tempfile.TemporaryDirectory(dir=settings.data_dir / "tmp") as tmp:
+            paths = _save_uploads(files, Path(tmp))
+            try:
+                result = pipeline.run(paths, prompt, output_format, ocr_mode, visual, page_range=page_range)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            except Exception:
+                log.exception("job failed")
+                raise HTTPException(500, "Processing failed; check server logs")
+            data = _serialize_result(result)  # answer is in memory before cleanup below
+            if result.files:
+                outputs_folder = result.files[0].parent
+        return api_ok(data)
+    finally:
+        limiter.release(who)
+        if outputs_folder is not None:
+            shutil.rmtree(outputs_folder, ignore_errors=True)
 
 
 @app.post("/jobs/extract", dependencies=[Depends(check_ui_auth), Depends(auth)])
@@ -242,6 +341,7 @@ def create_extract_job(
         JOBS[job_id] = {"status": "running", "stage": "Queued...", "result": None, "error": None}
 
     def _run():
+        outputs_folder: Path | None = None
         try:
             def _progress(msg: str):
                 with JOBS_LOCK:
@@ -251,6 +351,8 @@ def create_extract_job(
             result = pipeline.run(
                 paths, prompt, output_format, ocr_mode, visual, page_range=page_range, progress=_progress
             )
+            if result.files:
+                outputs_folder = result.files[0].parent
             with JOBS_LOCK:
                 JOBS[job_id] = {"status": "done", "stage": "Completed", "result": _serialize_result(result), "error": None}
         except Exception as exc:
@@ -259,6 +361,8 @@ def create_extract_job(
                 JOBS[job_id] = {"status": "error", "stage": "Failed", "result": None, "error": str(exc)}
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+            if outputs_folder is not None:
+                shutil.rmtree(outputs_folder, ignore_errors=True)
 
     threading.Thread(target=_run, daemon=True).start()
     return api_ok({"job_id": job_id, "status": "running"})

@@ -33,6 +33,20 @@ FORMATS = {
     "text": "Answer in plain text without Markdown.",
     "json": "Answer with one valid JSON object only, without code fences.",
     "csv": "Answer with CSV only, header row first, without code fences.",
+    "toon": (
+        "Answer in TOON format only, without code fences. "
+        "TOON rules: 'key: value' lines; "
+        "nested objects indented by 2 spaces; "
+        "an array of uniform objects as "
+        "'name[count]{field1,field2}:' followed by one "
+        "comma-separated row per line using values only "
+        "(no repeated field names); "
+        "a simple array as 'key[count]: v1,v2'; "
+        "quote strings containing commas, colons, brackets, "
+        "or leading/trailing spaces; escape quotes and backslashes "
+        "inside quoted strings; numbers and booleans unquoted; "
+        "null values represented as null."
+    ),
 }
 NO_DATA = "NO_DATA"
 
@@ -179,6 +193,13 @@ class Pipeline:
     def _save(self, result: Result, output_format: str) -> list[Path]:
         folder = self.s.data_dir / "outputs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
         folder.mkdir(parents=True)
+        try:
+            return self._write_outputs(result, output_format, folder)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)  # never leave partial outputs behind
+            raise
+
+    def _write_outputs(self, result: Result, output_format: str, folder: Path) -> list[Path]:
         files = []
 
         def write(name: str, text: str, encoding="utf-8"):
@@ -192,6 +213,8 @@ class Pipeline:
             write("answer.json", json.dumps(data, ensure_ascii=False, indent=2))
         elif output_format == "json":
             result.warnings.append("Model did not return valid JSON")
+        if output_format == "toon":
+            write("answer.toon", result.answer)
         tables = find_tables(result.answer, output_format)
         if tables:
             book = openpyxl.Workbook()

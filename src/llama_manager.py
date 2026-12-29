@@ -87,7 +87,7 @@ class LlamaManager:
             env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [bin_dir, env.get("LD_LIBRARY_PATH")]))
         log_file = self.s.data_dir / "logs" / f"llama-{spec.name}.log"
         log.info("Starting %s server on port %s", spec.name, spec.port)
-        with open(log_file, "ab") as out:
+        with open(log_file, "wb") as out:  # truncate: keep llama logs bounded per server run
             proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, **kwargs)
         self.procs[spec.name] = proc
         deadline = time.monotonic() + self.s.start_timeout
