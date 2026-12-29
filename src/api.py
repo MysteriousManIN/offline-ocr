@@ -12,7 +12,7 @@ from pathlib import Path
 
 import anyio
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -140,18 +140,14 @@ def unhandled_exception_handler(_: Request, exc: Exception):
 
 def auth(
     request: Request,
-    x_api_key: str = Header(default=""),
     credentials: HTTPBasicCredentials | None = Depends(basic_auth),
 ) -> str | None:
-    """Accept X-API-Key (Base64 of "username:password") or HTTP Basic credentials.
+    """Accept HTTP Basic credentials: Authorization: Basic Base64("username:password").
 
     Returns the caller identity used for rate limiting; None when auth is unset.
     """
     if not settings.api_key and not (settings.ui_user and settings.ui_password):
         return None
-    key = x_api_key.strip()
-    if key and settings.api_key and secrets.compare_digest(key.encode(), settings.api_key.encode()):
-        return settings.ui_user or "api-key"
     if credentials:
         pair = f"{credentials.username}:{credentials.password}"
         encoded = base64.b64encode(pair.encode()).decode()
@@ -173,7 +169,7 @@ def auth(
         raise HTTPException(
             429, "Too many failed authentication attempts", headers={"Retry-After": str(retry_after)}
         )
-    raise HTTPException(401, "Invalid API key")
+    raise HTTPException(401, "Invalid credentials")
 
 
 def check_ui_auth(credentials: HTTPBasicCredentials | None = Depends(basic_auth)) -> None:

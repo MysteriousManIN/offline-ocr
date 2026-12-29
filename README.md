@@ -176,8 +176,9 @@ and `src/runtime/` (Windows binaries/models) are never shipped.
 
 > **Auth is on:** `/extract` requires an API key, and the website requires the
 > same username/password (HTTP Basic). The API key is
-> **Base64(`username:password`)** — clients send it as `X-API-Key: <base64>` or as
-> standard HTTP Basic credentials (Postman "Basic Auth" tab). Create the secret
+> **Base64(`username:password`)** — clients send it in the
+> `Authorization: Basic <base64>` header (Postman "Basic Auth" tab does this
+> automatically). Create the secret
 > before deploying (step 1). Note Base64 is encoding, not encryption — treat the
 > key like a password and distribute it only to your own applications/users.
 
@@ -321,17 +322,17 @@ or the error otherwise — no polling, no webhooks. Set your HTTP client timeout
 well above the worst-case extraction time (scanned PDFs can take minutes; the
 server-side function timeout is 30 minutes).
 
-Auth (when `API_KEY` or `UI_USER`/`UI_PASSWORD` is set): pass the API key
-`X-API-Key: <base64(username:password)>`, or use HTTP Basic Auth with the same
-username/password (Postman: Authorization tab → Basic Auth):
+Auth (when `API_KEY` or `UI_USER`/`UI_PASSWORD` is set): send HTTP Basic
+credentials in the `Authorization` header — the API key *is*
+Base64(`username:password`):
 
 ```bash
-# API-key style
+# Header style (Authorization: Basic <base64-key>)
 curl -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
-  -H "X-API-Key: BASE64_USERNAME_PASSWORD" \
+  -H "Authorization: Basic BASE64_USERNAME_PASSWORD" \
   -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
 
-# Basic Auth style (Postman users)
+# Same thing via curl's -u (Postman: Authorization tab → Basic Auth)
 curl -u username:password -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
   -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
 ```
@@ -350,9 +351,10 @@ queued extractions; see `EXTRACT_*` and `AUTH_MAX_ATTEMPTS_PER_MINUTE_IP` in
 `.env.example`. Uploads and generated output files are deleted immediately
 after the response (success or error) — use the `answer` in the response body.
 
-If `API_KEY` is set in `.env`, pass `-H "X-API-Key: YOUR_KEY"`. When only
-`UI_USER`/`UI_PASSWORD` are set, the expected key is derived automatically as
-Base64(`username:password`).
+When only `UI_USER`/`UI_PASSWORD` are set, the API key is derived automatically
+as Base64(`username:password`) and sent via the `Authorization: Basic` header
+above. If `API_KEY` is set explicitly in `.env`/secret, the Basic credentials
+must match it the same way (its Base64 form or the raw `username:password` pair).
 
 ### CLI Usage
 

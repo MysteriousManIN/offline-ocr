@@ -187,14 +187,14 @@
     <section class="space-y-2">
       <h1 class="font-headline-md text-headline-md text-on-surface">Use Via API</h1>
       <p class="font-body-md text-body-md text-on-surface-variant">
-        Send documents directly to your local HTTP extraction endpoint for automated OCR and structured prompt-based parsing without cloud dependencies.
+        Send documents directly to this HTTP extraction endpoint for automated OCR and structured prompt-based parsing.
       </p>
     </section>
 
     <section aria-labelledby="curl-heading" class="space-y-3">
       <div class="flex items-center justify-between">
         <h2 id="curl-heading" class="font-title-md text-title-md text-on-surface">cURL Request</h2>
-        <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2.5 py-1 rounded-lg">
+        <span id="extract-url-pill" class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2.5 py-1 rounded-lg">
           POST http://127.0.0.1:8000/extract
         </span>
       </div>
@@ -211,7 +211,7 @@
         </div>
         <div class="p-5 overflow-x-auto bg-surface-container-lowest">
           <pre id="curl-code" class="font-code-md text-code-md text-on-surface whitespace-pre">curl -X POST http://127.0.0.1:8000/extract \
-  -H "X-API-Key: your-optional-key" \
+  -H "Authorization: Basic your-base64-key" \
   -F "files=@invoice.pdf" \
   -F "prompt=Extract invoice number, date, and total" \
   -F "output_format=json" \
@@ -313,7 +313,7 @@
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
                 <td class="px-5 py-4 align-top whitespace-nowrap">
-                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">X-API-Key</code>
+                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">Authorization</code>
                   <span class="font-label-md text-label-md text-on-surface-variant ml-1">(Header)</span>
                 </td>
                 <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">string</td>
@@ -321,7 +321,7 @@
                   <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  Optional authentication header if local API key protection is enabled.
+                  HTTP Basic auth header: <code>Authorization: Basic</code> Base64(<code>username:password</code>), if authentication is enabled.
                 </td>
               </tr>
             </tbody>
@@ -666,6 +666,12 @@
       label.textContent = "Copied";
       setTimeout(() => { label.textContent = "Copy"; }, 1500);
     });
+
+    // Use Via API: show this domain's base URL (auto-adapts local / Modal / any host)
+    for (const elemId of ["extract-url-pill", "curl-code"]) {
+      const el = document.getElementById(elemId);
+      if (el) el.textContent = el.textContent.replaceAll("http://127.0.0.1:8000", window.location.origin);
+    }
 
     document.getElementById("copy-curl-btn").addEventListener("click", () => {
       const text = document.getElementById("curl-code").textContent.trim();

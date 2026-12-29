@@ -361,10 +361,12 @@ def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
 
     before = snapshot()
     assert post().status_code == 401  # no credentials
-    assert post(headers={"X-API-Key": "wrong"}).status_code == 401
+    wrong_key = base64.b64encode(b"alice:wrongpass").decode()
+    assert post(headers={"Authorization": f"Basic {wrong_key}"}).status_code == 401
+    assert post(headers={"X-API-Key": key}).status_code == 401  # old header no longer accepted
     assert snapshot() == before
 
-    ok = post(headers={"X-API-Key": key})
+    ok = post(headers={"Authorization": f"Basic {key}"})
     assert ok.status_code == 200 and ok.json()["data"]["answer"] == '{"total":42}'
     assert snapshot() == before  # uploads temp + outputs folder removed after success
 
@@ -372,7 +374,7 @@ def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
     assert basic.status_code == 200
     assert snapshot() == before
 
-    limited = post(headers={"X-API-Key": key})  # 3rd admission within the minute
+    limited = post(headers={"Authorization": f"Basic {key}"})  # 3rd admission within the minute
     assert limited.status_code == 429
     assert limited.headers.get("retry-after")
     assert limited.headers.get("x-ratelimit-limit") == "2"
@@ -386,7 +388,7 @@ def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
         "/extract",
         files=[("files", ("x.exe", b"MZ", "application/octet-stream"))],
         data={},
-        headers={"X-API-Key": key},
+        headers={"Authorization": f"Basic {key}"},
     )
     assert bad.status_code == 400
     assert snapshot() == before

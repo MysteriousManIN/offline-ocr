@@ -6,8 +6,8 @@ Deploy (first time):
     modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>
     modal deploy modal_app.py
 
-Auth: /extract requires X-API-Key (Base64 of "username:password", derived in
-src/config.py) or HTTP Basic with the same credentials. In-memory rate limiting
+Auth: /extract requires HTTP Basic credentials (Authorization: Basic
+Base64 of "username:password", derived in src/config.py). In-memory rate limiting
 is valid because max_containers=1 (single GPU container).
 
 Architecture note: /jobs state and the extraction cache live in one container,
