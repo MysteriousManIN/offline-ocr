@@ -1,5 +1,4 @@
 """Single unified server: FastAPI (/health, /extract, /jobs, /outputs) + Web UI (/) on one port."""
-import base64
 import json
 import logging
 import secrets
@@ -14,6 +13,7 @@ import anyio
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -64,21 +64,44 @@ STATIC_INDEX = STATIC_DIR / "index.html"
 
 app = FastAPI(title="Offline OCR API", docs_url=None, redoc_url=None)  # Disable CDN-hosted docs
 app.add_middleware(GZipMiddleware, minimum_size=500)
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials="*" not in settings.cors_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    )
 
 
-class _ThreadpoolMiddleware:
-    """Sync endpoints (held /extract requests) need more than Starlette's 40 threads."""
+class _RequestContextMiddleware:
+    """Attach a per-request ID and expand AnyIO threadpool for sync endpoints."""
 
     def __init__(self, asgi_app):
         self.app = asgi_app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and settings.sync_threadpool > 0:
-            anyio.to_thread.current_default_thread_limiter().total_tokens = settings.sync_threadpool
+        if scope["type"] == "http":
+            if settings.sync_threadpool > 0:
+                anyio.to_thread.current_default_thread_limiter().total_tokens = settings.sync_threadpool
+            headers = dict(scope.get("headers") or [])
+            raw_rid = headers.get(b"x-request-id", b"").decode("latin-1").strip()
+            req_id = raw_rid or f"req_{uuid.uuid4().hex[:12]}"
+            scope.setdefault("state", {})["request_id"] = req_id
+
+            async def _send(message):
+                if message["type"] == "http.response.start":
+                    hdrs = list(message.get("headers") or [])
+                    hdrs.append((b"x-request-id", req_id.encode("latin-1")))
+                    message["headers"] = hdrs
+                await send(message)
+
+            await self.app(scope, receive, _send)
+            return
         await self.app(scope, receive, send)
 
 
-app.add_middleware(_ThreadpoolMiddleware)
+app.add_middleware(_RequestContextMiddleware)
 
 
 class CachedStaticFiles(StaticFiles):
@@ -94,10 +117,19 @@ basic_auth = HTTPBasic(auto_error=False)
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+_START_LOCK = threading.Lock()
 
 
-def api_ok(data: dict | None = None, message: str | None = None) -> dict:
+def _req_id(request: Request | None) -> str:
+    if request is None:
+        return f"req_{uuid.uuid4().hex[:12]}"
+    return getattr(request.state, "request_id", f"req_{uuid.uuid4().hex[:12]}")
+
+
+def api_ok(data: dict | None = None, message: str | None = None, request_id: str | None = None) -> dict:
     body: dict = {"success": True}
+    if request_id:
+        body["request_id"] = request_id
     if message is not None:
         body["message"] = message
     if data is not None:
@@ -105,36 +137,62 @@ def api_ok(data: dict | None = None, message: str | None = None) -> dict:
     return body
 
 
-def api_err(message: str, code: str = "error", details=None) -> dict:
-    err: dict = {"code": code, "message": message}
+def api_err(
+    message: str,
+    code: str = "error",
+    details=None,
+    request_id: str | None = None,
+    retryable: bool = False,
+) -> dict:
+    err: dict = {"code": code, "message": message, "retryable": retryable}
     if details is not None:
         err["details"] = details
-    return {"success": False, "message": message, "error": err}
+    body: dict = {"success": False, "message": message, "error": err}
+    if request_id:
+        body["request_id"] = request_id
+    return body
 
 
 @app.exception_handler(HTTPException)
-def http_exception_handler(_: Request, exc: HTTPException):
+def http_exception_handler(request: Request, exc: HTTPException):
+    code_map = {
+        400: "BAD_REQUEST",
+        401: "UNAUTHORIZED",
+        403: "FORBIDDEN",
+        404: "NOT_FOUND",
+        413: "FILE_TOO_LARGE",
+        415: "UNSUPPORTED_MEDIA_TYPE",
+        422: "UNPROCESSABLE_ENTITY",
+        429: "RATE_LIMITED",
+        503: "SERVICE_UNAVAILABLE",
+        504: "PROCESSING_TIMEOUT",
+    }
     return JSONResponse(
         status_code=exc.status_code,
-        content=api_err(str(exc.detail), code=f"http_{exc.status_code}"),
+        content=api_err(
+            str(exc.detail),
+            code=code_map.get(exc.status_code, f"HTTP_{exc.status_code}"),
+            request_id=_req_id(request),
+            retryable=exc.status_code in (429, 503, 504),
+        ),
         headers=exc.headers,
     )
 
 
 @app.exception_handler(RequestValidationError)
-def validation_exception_handler(_: Request, exc: RequestValidationError):
+def validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(
         status_code=422,
-        content=api_err("Validation error", code="validation_error", details=exc.errors()),
+        content=api_err("Validation error", code="VALIDATION_ERROR", details=exc.errors(), request_id=_req_id(request)),
     )
 
 
 @app.exception_handler(Exception)
-def unhandled_exception_handler(_: Request, exc: Exception):
-    log.exception("unhandled error: %s", exc)
+def unhandled_exception_handler(request: Request, exc: Exception):
+    log.exception("unhandled error [%s]: %s", _req_id(request), exc)
     return JSONResponse(
         status_code=500,
-        content=api_err("Internal server error", code="internal_error"),
+        content=api_err("Internal server error", code="INTERNAL_ERROR", request_id=_req_id(request)),
     )
 
 
@@ -142,34 +200,26 @@ def auth(
     request: Request,
     credentials: HTTPBasicCredentials | None = Depends(basic_auth),
 ) -> str | None:
-    """Accept HTTP Basic credentials: Authorization: Basic Base64("username:password").
-
-    Returns the caller identity used for rate limiting; None when auth is unset.
-    """
-    if not settings.api_key and not (settings.ui_user and settings.ui_password):
+    """Authenticate API requests via HTTP Basic credentials (UI_USER / UI_PASSWORD)."""
+    if not (settings.ui_user and settings.ui_password):
         return None
-    if credentials:
-        pair = f"{credentials.username}:{credentials.password}"
-        encoded = base64.b64encode(pair.encode()).decode()
-        if settings.api_key and (
-            secrets.compare_digest(pair.encode(), settings.api_key.encode())
-            or secrets.compare_digest(encoded.encode(), settings.api_key.encode())
-        ):
-            return credentials.username
-        if (
-            settings.ui_user
-            and settings.ui_password
-            and secrets.compare_digest(credentials.username.encode(), settings.ui_user.encode())
-            and secrets.compare_digest(credentials.password.encode(), settings.ui_password.encode())
-        ):
-            return credentials.username
+    if (
+        credentials is not None
+        and secrets.compare_digest(credentials.username.encode(), settings.ui_user.encode())
+        and secrets.compare_digest(credentials.password.encode(), settings.ui_password.encode())
+    ):
+        return credentials.username
     ip = request.client.host if request.client else "unknown"
     allowed, retry_after = limiter.record_auth_failure(ip)
     if not allowed:
         raise HTTPException(
             429, "Too many failed authentication attempts", headers={"Retry-After": str(retry_after)}
         )
-    raise HTTPException(401, "Invalid credentials")
+    raise HTTPException(
+        401,
+        "Invalid credentials",
+        headers={"WWW-Authenticate": "Basic"},
+    )
 
 
 def check_ui_auth(credentials: HTTPBasicCredentials | None = Depends(basic_auth)) -> None:
@@ -188,8 +238,9 @@ def check_ui_auth(credentials: HTTPBasicCredentials | None = Depends(basic_auth)
         )
 
 
-def _save_uploads(files: list[UploadFile], tmp_dir: Path) -> list[Path]:
-    paths, limit = [], settings.max_file_mb * 1024 * 1024
+def _save_uploads(files: list[UploadFile], tmp_dir: Path, max_mb: int | None = None) -> list[Path]:
+    limit_mb = max_mb if max_mb is not None else settings.max_file_mb
+    paths, limit = [], limit_mb * 1024 * 1024
     for n, upload in enumerate(files):
         # Never trust client-supplied filenames as filesystem paths
         name = Path((upload.filename or "file").replace("\\", "/")).name
@@ -200,7 +251,7 @@ def _save_uploads(files: list[UploadFile], tmp_dir: Path) -> list[Path]:
             while block := upload.file.read(1 << 20):
                 size += len(block)
                 if size > limit:
-                    raise HTTPException(413, f"{name}: file exceeds {settings.max_file_mb} MB limit")
+                    raise HTTPException(413, f"{name}: file exceeds {limit_mb} MB limit")
                 out.write(block)
         paths.append(target)
     return paths
@@ -220,6 +271,19 @@ def health():
     with _STATUS_LOCK:
         state = dict(_STATUS)
     return api_ok({"status": "ok", **state})
+
+
+@app.get("/health/live")
+def health_live(request: Request):
+    return api_ok({"status": "alive"}, request_id=_req_id(request))
+
+
+@app.get("/health/ready")
+def health_ready(request: Request):
+    ocr_up = pipeline.manager.healthy(settings.ocr)
+    if not ocr_up:
+        raise HTTPException(503, "OCR model server is not ready")
+    return api_ok({"status": "ready", "ocr_server": True}, request_id=_req_id(request))
 
 
 @app.get("/health/stream", dependencies=[Depends(check_ui_auth)])
@@ -255,7 +319,7 @@ def start_servers():
     if not (ocr_up and llm_up):
         def _boot():
             try:
-                with pipeline.lock:
+                with _START_LOCK:
                     pipeline.manager.ensure(settings.ocr)
                     if not settings.model_swap:
                         pipeline.manager.ensure(settings.llm)

@@ -184,25 +184,64 @@
 
   <!-- Use Via API View -->
   <main id="view-api" class="hidden flex-1 w-full max-w-4xl mx-auto px-6 py-10 space-y-8">
-    <section class="space-y-2">
-      <h1 class="font-headline-md text-headline-md text-on-surface">Use Via API</h1>
-      <p class="font-body-md text-body-md text-on-surface-variant">
-        Send documents directly to this HTTP extraction endpoint for automated OCR and structured prompt-based parsing.
-      </p>
+    <section class="flex items-center justify-between gap-4" style="flex-wrap:wrap;">
+      <div class="space-y-1">
+        <h1 class="font-headline-md text-headline-md text-on-surface">API Documentation</h1>
+        <p class="font-body-md text-body-md text-on-surface-variant">
+          REST reference for prompt-based multi-file extraction, authentication, and error envelopes.
+        </p>
+      </div>
+      <button id="copy-md-doc-btn" type="button" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary-container hover:bg-primary text-on-primary font-label-md text-label-md transition-colors shrink-0">
+        <span id="copy-md-icon" class="svg-icon svg-icon-sm" data-icon="content_copy"></span>
+        <span id="copy-md-label">Copy Doc</span>
+      </button>
     </section>
 
+    <!-- Authentication & Limits -->
+    <section class="space-y-3">
+      <h2 class="font-title-md text-title-md text-on-surface">Authentication, Headers &amp; Limits</h2>
+      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-surface-container-low border-b border-outline-variant">
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant">Header / Rule</th>
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant">Value / Limit</th>
+                <th class="px-5 py-3 font-label-md text-label-md text-on-surface-variant">Details</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-outline-variant">
+              <tr>
+                <td class="px-5 py-3"><code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">Authorization</code></td>
+                <td class="px-5 py-3 font-code-sm text-code-sm text-on-surface-variant"><code>Basic &lt;base64(user:pass)&gt;</code></td>
+                <td class="px-5 py-3 font-body-sm text-body-sm text-on-surface">HTTP Basic auth using <code>UI_USER</code> and <code>UI_PASSWORD</code> (or pass <code>-u "user:password"</code> in cURL) when auth is enabled.</td>
+              </tr>
+              <tr>
+                <td class="px-5 py-3"><code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">X-Request-ID</code></td>
+                <td class="px-5 py-3 font-code-sm text-code-sm text-on-surface-variant">Optional trace ID</td>
+                <td class="px-5 py-3 font-body-sm text-body-sm text-on-surface">Echoed in response headers and JSON envelopes (auto-generated as <code>req_...</code> if omitted).</td>
+              </tr>
+              <tr>
+                <td class="px-5 py-3 font-body-sm text-body-sm font-medium text-on-surface">Workload &amp; Rate Limits</td>
+                <td class="px-5 py-3 font-code-sm text-code-sm text-on-surface-variant">100 MB / 200 pages (<code>/extract</code>)</td>
+                <td class="px-5 py-3 font-body-sm text-body-sm text-on-surface">Per-container rate limits return <code>429</code> with <code>Retry-After</code>, <code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. POST /extract -->
     <section aria-labelledby="curl-heading" class="space-y-3">
       <div class="flex items-center justify-between">
-        <h2 id="curl-heading" class="font-title-md text-title-md text-on-surface">cURL Request</h2>
-        <span id="extract-url-pill" class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2.5 py-1 rounded-lg">
-          POST http://127.0.0.1:8000/extract
-        </span>
+        <h2 id="curl-heading" class="font-title-md text-title-md text-on-surface">1. Prompt-Based Extraction (Multi-File)</h2>
       </div>
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
         <div class="bg-surface-container-low border-b border-outline-variant px-4 py-2.5 flex items-center justify-between">
           <div class="flex items-center gap-2">
             <span class="svg-icon svg-icon-sm text-on-surface-variant" data-icon="terminal"></span>
-            <span class="font-label-md text-label-md text-on-surface-variant">cURL</span>
+            <span class="font-label-md text-label-md text-on-surface-variant">cURL — POST /extract</span>
           </div>
           <button id="copy-curl-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface font-label-md text-label-md hover:bg-surface-container transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container focus:ring-offset-2">
             <span id="copy-curl-icon" class="svg-icon svg-icon-sm text-on-surface-variant" data-icon="content_copy"></span>
@@ -211,18 +250,15 @@
         </div>
         <div class="p-5 overflow-x-auto bg-surface-container-lowest">
           <pre id="curl-code" class="font-code-md text-code-md text-on-surface whitespace-pre">curl -X POST http://127.0.0.1:8000/extract \
-  -H "Authorization: Basic your-base64-key" \
+  -u "username:password" \
   -F "files=@invoice.pdf" \
   -F "prompt=Extract invoice number, date, and total" \
   -F "output_format=json" \
   -F "ocr_mode=auto" \
-  -F "visual=false"</pre>
+  -F "visual=false" \
+  -F "page_range=1-2"</pre>
         </div>
       </div>
-    </section>
-
-    <section aria-labelledby="params-heading" class="space-y-3">
-      <h2 id="params-heading" class="font-title-md text-title-md text-on-surface">Parameter Reference</h2>
       <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
         <div class="overflow-x-auto">
           <table class="w-full text-left border-collapse">
@@ -244,7 +280,7 @@
                   <span class="font-label-md text-label-md text-error bg-error-container/60 px-2 py-0.5 rounded-lg">Required</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  One or more documents to process (PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD).
+                  One or more documents (PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD).
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -256,7 +292,7 @@
                   <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  Extraction instructions. Leave empty for raw text extraction only.
+                  Extraction instructions (max <code>MAX_PROMPT_CHARS</code>). Leave empty for raw extracted text only.
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -270,7 +306,7 @@
                   <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: auto</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  Desired format for the structured extraction output.
+                  Response format. <code>json</code> returns minified JSON in <code>data.answer</code>.
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -284,7 +320,7 @@
                   <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: auto</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  Controls whether OCR is applied automatically, forced on all pages, or disabled.
+                  Controls whether OCR runs automatically, is forced on all pages, or disabled.
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -296,7 +332,7 @@
                   <span class="font-code-sm text-code-sm text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Default: false</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  Enable visual mode to interpret signatures, stamps, and charts.
+                  Enable visual mode to inspect signatures, stamps, and charts.
                 </td>
               </tr>
               <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
@@ -308,26 +344,55 @@
                   <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  1-indexed PDF page number or range (e.g., <code>1</code>, <code>2-5</code>, <code>1,3,5-7</code>). Processes all pages when empty.
-                </td>
-              </tr>
-              <tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
-                <td class="px-5 py-4 align-top whitespace-nowrap">
-                  <code class="font-code-sm text-code-sm text-primary bg-primary-fixed/50 px-2 py-0.5 rounded-lg">Authorization</code>
-                  <span class="font-label-md text-label-md text-on-surface-variant ml-1">(Header)</span>
-                </td>
-                <td class="px-5 py-4 align-top font-code-sm text-code-sm text-on-surface-variant whitespace-nowrap">string</td>
-                <td class="px-5 py-4 align-top whitespace-nowrap">
-                  <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
-                </td>
-                <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  HTTP Basic auth header: <code>Authorization: Basic</code> Base64(<code>username:password</code>), if authentication is enabled.
+                  1-indexed PDF page number or range (e.g., <code>1</code>, <code>2-5</code>, <code>1,3,5-7</code>).
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
+    </section>
+
+    <!-- 2. Response Envelopes (Success & Error) -->
+    <section class="space-y-3">
+      <h2 class="font-title-md text-title-md text-on-surface">2. Response Envelope &amp; Status Codes</h2>
+      <div style="display:grid;grid-template-columns:1fr;gap:1rem;">
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+          <div class="bg-surface-container-low border-b border-outline-variant px-4 py-2 flex items-center justify-between">
+            <span class="font-label-md text-label-md text-secondary font-bold">Success (<code>success: true</code>)</span>
+            <span class="font-code-sm text-code-sm text-on-surface-variant">200 OK</span>
+          </div>
+          <div class="p-5 overflow-x-auto bg-surface-container-lowest">
+            <pre class="font-code-md text-code-md text-on-surface whitespace-pre">{
+  "success": true,
+  "data": {
+    "answer": "{\"invoice_number\":\"INV-001\",\"total\":42}"
+  }
+}</pre>
+          </div>
+        </div>
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+          <div class="bg-surface-container-low border-b border-outline-variant px-4 py-2 flex items-center justify-between">
+            <span class="font-label-md text-label-md text-error font-bold">Error (<code>success: false</code>)</span>
+            <span class="font-code-sm text-code-sm text-on-surface-variant">4xx / 5xx</span>
+          </div>
+          <div class="p-5 overflow-x-auto bg-surface-container-lowest">
+            <pre class="font-code-md text-code-md text-on-surface whitespace-pre">{
+  "success": false,
+  "message": "The uploaded file exceeds the configured size limit.",
+  "error": {
+    "code": "FILE_TOO_LARGE",
+    "message": "The uploaded file exceeds the configured size limit.",
+    "retryable": false
+  },
+  "request_id": "req_a1b2c3d4e5f6"
+}</pre>
+          </div>
+        </div>
+      </div>
+      <p class="font-body-sm text-body-sm text-on-surface-variant">
+        Status codes: <code>400 BAD_REQUEST</code>, <code>401 UNAUTHORIZED</code>, <code>413 FILE_TOO_LARGE</code>, <code>422 UNPROCESSABLE_ENTITY</code>, <code>429 RATE_LIMITED</code> (retryable), <code>500 INTERNAL_ERROR</code>, <code>503 SERVICE_UNAVAILABLE</code> (retryable).
+      </p>
     </section>
   </main>
 
@@ -668,10 +733,21 @@
     });
 
     // Use Via API: show this domain's base URL (auto-adapts local / Modal / any host)
-    for (const elemId of ["extract-url-pill", "curl-code"]) {
-      const el = document.getElementById(elemId);
-      if (el) el.textContent = el.textContent.replaceAll("http://127.0.0.1:8000", window.location.origin);
-    }
+    const origin = window.location.origin;
+    const curlCodeEl = document.getElementById("curl-code");
+    if (curlCodeEl) curlCodeEl.textContent = curlCodeEl.textContent.replaceAll("http://127.0.0.1:8000", origin);
+
+    document.querySelectorAll(".copy-snippet-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.target);
+        if (!el) return;
+        navigator.clipboard?.writeText(el.textContent.trim()).then(() => {
+          const span = btn.querySelector("span:last-child");
+          span.textContent = "Copied";
+          setTimeout(() => { span.textContent = "Copy"; }, 1500);
+        });
+      });
+    });
 
     document.getElementById("copy-curl-btn").addEventListener("click", () => {
       const text = document.getElementById("curl-code").textContent.trim();
@@ -685,6 +761,97 @@
           label.textContent = "Copy";
           icon.innerHTML = ICONS.content_copy;
           icon.classList.replace("text-secondary", "text-on-surface-variant");
+        }, 1800);
+      });
+    });
+
+    // Copy complete API documentation as Markdown for AI Agents
+    function buildMarkdownDoc() {
+      return `# Offline OCR API Documentation
+
+Base URL: \`${origin}\`
+
+## Authentication & Headers
+- \`Authorization: Basic <base64(username:password)>\` — HTTP Basic auth using \`UI_USER\` and \`UI_PASSWORD\` (or pass \`-u "username:password"\` in cURL) when authentication is enabled.
+- \`X-Request-ID: <id>\` — Optional trace ID echoed in response headers and JSON envelopes (auto-generated as \`req_...\` if omitted).
+
+## Limits & Rate Limiting
+- \`POST /extract\`: max \`MAX_FILE_MB\` (default 100 MB), \`MAX_PAGES\` (default 200), \`MAX_PROMPT_CHARS\` (default 4000).
+- Rate limits return \`429 RATE_LIMITED\` with \`Retry-After\`, \`X-RateLimit-Limit\`, and \`X-RateLimit-Remaining\`.
+
+---
+
+## 1. \`POST /extract\` (Prompt-Based Multi-File Extraction)
+**Form Fields (multipart/form-data):**
+- \`files\` (file[], **required**): One or more documents (PDF, PNG, JPG, DOCX, XLSX, PPTX, CSV, TXT, MD).
+- \`prompt\` (string, optional): Extraction instructions (leave empty for raw text).
+- \`output_format\` (enum: \`auto | markdown | text | json | csv | toon\`, default: \`auto\`): \`json\` returns minified JSON string in \`data.answer\`.
+- \`ocr_mode\` (enum: \`auto | force | off\`, default: \`auto\`).
+- \`visual\` (boolean, default: \`false\`): Send rendered page images to prompt model for signatures/stamps/charts.
+- \`page_range\` (string, optional): 1-indexed PDF page number or range.
+
+**Example cURL:**
+\`\`\`bash
+curl -X POST ${origin}/extract \\
+  -u "username:password" \\
+  -F "files=@invoice.pdf" \\
+  -F "prompt=Extract invoice number, date, and total" \\
+  -F "output_format=json" \\
+  -F "ocr_mode=auto" \\
+  -F "visual=false" \\
+  -F "page_range=1-2"
+\`\`\`
+
+**Response (200 OK):**
+\`\`\`json
+{
+  "success": true,
+  "data": {
+    "answer": "{\\"invoice_number\\":\\"INV-001\\",\\"total\\":42}"
+  }
+}
+\`\`\`
+
+---
+
+## 2. Response Envelope & Status Codes
+
+**Success (\`success: true\`, 200 OK):**
+\`\`\`json
+{
+  "success": true,
+  "data": {
+    "answer": "{\\"invoice_number\\":\\"INV-001\\",\\"total\\":42}"
+  }
+}
+\`\`\`
+
+**Error (\`success: false\`, 4xx / 5xx):**
+\`\`\`json
+{
+  "success": false,
+  "message": "The uploaded file exceeds the configured size limit.",
+  "error": {
+    "code": "FILE_TOO_LARGE",
+    "message": "The uploaded file exceeds the configured size limit.",
+    "retryable": false
+  },
+  "request_id": "req_a1b2c3d4e5f6"
+}
+\`\`\`
+Codes: \`400 BAD_REQUEST\`, \`401 UNAUTHORIZED\`, \`413 FILE_TOO_LARGE\`, \`422 UNPROCESSABLE_ENTITY\`, \`429 RATE_LIMITED\`, \`500 INTERNAL_ERROR\`, \`503 SERVICE_UNAVAILABLE\`.
+`;
+    }
+
+    document.getElementById("copy-md-doc-btn").addEventListener("click", () => {
+      const label = document.getElementById("copy-md-label");
+      const icon = document.getElementById("copy-md-icon");
+      navigator.clipboard?.writeText(buildMarkdownDoc()).then(() => {
+        label.textContent = "Copied!";
+        icon.innerHTML = ICONS.check;
+        setTimeout(() => {
+          label.textContent = "Copy Doc";
+          icon.innerHTML = ICONS.content_copy;
         }, 1800);
       });
     });

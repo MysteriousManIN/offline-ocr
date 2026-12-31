@@ -260,9 +260,13 @@ def test_unified_api_extract_and_health(fake_server_env, tmp_path):
     ui_resp = client.get("/")
     assert ui_resp.status_code == 200
     assert "Use Via API" in ui_resp.text and "curl -X POST" in ui_resp.text
+    assert "Prompt-Based Extraction (Multi-File)" in ui_resp.text and "Copy Doc" in ui_resp.text
+    assert "/v1/extract" not in ui_resp.text
     assert "page_range" in ui_resp.text
     assert "Settings" not in ui_resp.text
     assert "Downloads" not in ui_resp.text
+    assert "Async Jobs, Capabilities" not in ui_resp.text
+    assert "X-API-Key" not in ui_resp.text
     assert client.get("/static/vendor/fonts.css").status_code == 200
     app_css = client.get("/static/vendor/app.css")
     assert app_css.status_code == 200
@@ -292,18 +296,39 @@ def test_pdf_page_range_and_max_prompt_chars(pipeline, tmp_path):
         pipeline.s.max_prompt_chars = old_limit
 
 
-def test_api_key_derived_from_credentials(tmp_path, monkeypatch):
-    import base64
-
+def test_ui_credentials_and_production_mode(tmp_path, monkeypatch):
     from src.config import Settings
 
     monkeypatch.setenv("APP_PLATFORM", "windows" if os.name == "nt" else "linux")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("UI_USER", raising=False)
+    monkeypatch.delenv("UI_PASSWORD", raising=False)
+    monkeypatch.setenv("PRODUCTION_MODE", "true")
+    with pytest.raises(ValueError, match="PRODUCTION_MODE"):
+        Settings()
+
     monkeypatch.setenv("UI_USER", "alice")
     monkeypatch.setenv("UI_PASSWORD", "wonder")
-    monkeypatch.delenv("API_KEY", raising=False)
     settings = Settings()
-    assert settings.api_key == base64.b64encode(b"alice:wonder").decode()
+    assert settings.ui_user == "alice" and settings.ui_password == "wonder"
+
+
+def test_magic_bytes_validation_on_extract(fake_server_env):
+    from src import api
+
+    client = TestClient(api.app)
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/ready").status_code == 200
+    assert client.post("/v1/extract").status_code == 404
+    assert client.get("/v1/capabilities").status_code == 404
+
+    spoofed = client.post(
+        "/extract",
+        files=[("files", ("fake.pdf", b"MZ\x90\x00not-a-pdf", "application/pdf"))],
+        data={"prompt": "Extract total"},
+    )
+    assert spoofed.status_code == 400
+    assert spoofed.json()["error"]["code"] == "BAD_REQUEST"
 
 
 def test_log_handler_truncates_at_max_bytes(tmp_path):
@@ -338,7 +363,6 @@ def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
     key = base64.b64encode(b"alice:wonder").decode()
     monkeypatch.setattr(api.settings, "ui_user", "alice")
     monkeypatch.setattr(api.settings, "ui_password", "wonder")
-    monkeypatch.setattr(api.settings, "api_key", key)
     monkeypatch.setattr(
         api, "limiter", RateLimiter(per_minute=2, max_concurrent_per_key=3, max_queued=100, auth_per_minute_ip=10)
     )
@@ -392,3 +416,58 @@ def test_extract_auth_rate_limit_and_cleanup(fake_server_env, monkeypatch):
     )
     assert bad.status_code == 400
     assert snapshot() == before
+
+
+def test_external_app_integration_contract(fake_server_env, monkeypatch):
+    """Simulate an external app (Node/Python/PHP/SPA) calling POST /extract."""
+    from src import api
+    from src.ratelimit import RateLimiter
+
+    monkeypatch.setattr(api.settings, "ui_user", "ext-client")
+    monkeypatch.setattr(api.settings, "ui_password", "s3cr3t-pass")
+    monkeypatch.setattr(
+        api, "limiter", RateLimiter(per_minute=20, max_concurrent_per_key=3, max_queued=100, auth_per_minute_ip=10)
+    )
+    client = TestClient(api.app)
+
+    # 1. Missing auth -> standard error envelope + request_id
+    unauth = client.post(
+        "/extract",
+        files=[("files", ("doc.txt", b"Total: 42", "text/plain"))],
+        headers={"X-Request-ID": "ext-req-001"},
+    )
+    assert unauth.status_code == 401
+    assert unauth.headers.get("x-request-id") == "ext-req-001"
+    err = unauth.json()
+    assert err["success"] is False
+    assert err["error"]["code"] == "UNAUTHORIZED"
+    assert err["request_id"] == "ext-req-001"
+
+    # 2. Multi-file upload + page_range + minified JSON + X-Request-ID echo
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Page 1 skipped text")
+    doc.new_page().insert_text((72, 72), "Invoice Total: 42")
+    ok = client.post(
+        "/extract",
+        auth=("ext-client", "s3cr3t-pass"),
+        headers={"X-Request-ID": "ext-req-002"},
+        files=[
+            ("files", ("inv.pdf", doc.tobytes(), "application/pdf")),
+            ("files", ("notes.txt", b"Currency: INR", "text/plain")),
+        ],
+        data={
+            "prompt": "Extract total",
+            "output_format": "json",
+            "ocr_mode": "auto",
+            "visual": "false",
+            "page_range": "2",
+        },
+    )
+    assert ok.status_code == 200
+    assert ok.headers.get("x-request-id") == "ext-req-002"
+    assert ok.json() == {"success": True, "data": {"answer": '{"total":42}'}}
+
+    # 3. Missing required 'files' -> 422 VALIDATION_ERROR envelope
+    missing_files = client.post("/extract", auth=("ext-client", "s3cr3t-pass"), data={"prompt": "hi"})
+    assert missing_files.status_code == 422
+    assert missing_files.json()["error"]["code"] == "VALIDATION_ERROR"

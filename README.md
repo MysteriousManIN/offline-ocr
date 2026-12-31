@@ -37,12 +37,12 @@ ocr/
 │   ├── llama_manager.py  # llama-server process lifecycle & health checks
 │   ├── llm_client.py     # OpenAI-compatible HTTP client & image preprocessing
 │   ├── extractors.py     # PDF, image, Office, CSV, and text extractors
-│   ├── ratelimit.py      # In-memory /extract rate limiter (single-container deploys)
-│   ├── pipeline.py       # Caching, chunking/merging, exports (md/json/csv/toon/xlsx)
-│   ├── api.py            # FastAPI (/health, /extract with auth+rate limit, /jobs) + Web UI (/)
+│   ├── ratelimit.py      # Per-container in-memory rate limiter for /extract
+│   ├── pipeline.py       # Bounded GPU semaphore, caching, chunking/merging, exports
+│   ├── api.py            # FastAPI (/extract, /jobs, /health/*) + Web UI (/)
 │   ├── static/           # Web UI served at /
-│   │   ├── index.html    # Workspace + Use Via API pages (auto base URL)
-│   │   └── vendor/       # Vendored CSS/fonts (no CDN)
+│   │   ├── index.html    # Workspace + API Documentation (with Copy Doc .md)
+│   │   └── vendor/       # Precompiled CSS & fonts (no CDN)
 │   └── runtime/          # Single runtime directory for binaries, models, and data
 │       ├── bin/llama/    # Local llama-server binary & runtime libraries
 │       ├── models/       # Local GGUF models & manifest.json
@@ -102,12 +102,14 @@ Start the unified FastAPI + Web UI server on a single port (default `8000`):
   ```
 
 Endpoints on `http://127.0.0.1:8000`:
-- `GET /` — Web UI
-- `GET /health` — Server and `llama-server` health status
+- `GET /` — Web UI (Workspace & API Documentation)
+- `GET /health` — Cached OCR & LLM `llama-server` status
+- `GET /health/live` — Liveness probe (`200 {"success":true,"data":{"status":"alive"}}`)
+- `GET /health/ready` — Readiness probe (`200` when OCR server is ready, `503` otherwise)
 - `GET /health/stream` — Server-Sent Events (SSE) live server status
 - `POST /servers/start` — Start OCR and LLM `llama-server` processes
 - `POST /extract` — Multipart form API (`files`, `prompt`, `page_range`, `output_format`, `ocr_mode`, `visual`)
-- `POST /jobs/extract` & `GET /jobs/{job_id}` — Async extraction with status polling
+- `POST /jobs/extract` & `GET /jobs/{job_id}` — Per-container async extraction with status polling
 
 ### Google Colab (T4 GPU)
 
@@ -179,13 +181,10 @@ multimodal support, and the GGUF models are downloaded once into a Modal Volume
 (`offline-ocr-runtime`) and reused by every later deploy. The local Windows `.env`
 and `src/runtime/` (Windows binaries/models) are never shipped.
 
-> **Auth is on:** `/extract` requires an API key, and the website requires the
-> same username/password (HTTP Basic). The API key is
-> **Base64(`username:password`)** — clients send it in the
-> `Authorization: Basic <base64>` header (Postman "Basic Auth" tab does this
-> automatically). Create the secret
-> before deploying (step 1). Note Base64 is encoding, not encryption — treat the
-> key like a password and distribute it only to your own applications/users.
+> **Auth is on:** Both the Web UI and `/extract` use HTTP Basic authentication
+> (`UI_USER` and `UI_PASSWORD`). Clients pass credentials via
+> `Authorization: Basic <base64(username:password)>` (or `curl -u username:password`,
+> or Postman's "Basic Auth" tab). Create the Modal secret before deploying (step 1).
 
 All commands run from the project root. On Windows use the project-local CLI:
 `.venv\Scripts\modal ...` (on Linux/macOS: `.venv/bin/modal ...`).
@@ -199,11 +198,8 @@ All commands run from the project root. On Windows use the project-local CLI:
 # Login once (opens browser)
 modal setup
 
-# Create the auth secret (API key is derived as Base64("username:password"))
+# Create the HTTP Basic auth secret
 modal secret create offline-ocr-secrets UI_USER=<username> UI_PASSWORD=<password>
-# Generate your API key value with:
-#   PowerShell: [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("username:password"))
-#   Python:     python -c "import base64; print(base64.b64encode(b'username:password').decode())"
 ```
 
 #### 2. Deploy (go live)
@@ -219,11 +215,11 @@ modal deploy modal_app.py
 - Open the URL in a browser and log in with the secret username/password. The
   first visit is a cold start: the container starts and both models load into
   VRAM (~30-60 seconds). Use **Start Servers** in the UI if the servers are not up yet.
-- Quick health check:
+- Quick readiness check:
 
   ```bash
-  curl https://<workspace>--offline-ocr-web.<region>.modal.run/health
-  # {"success":true,"data":{"status":"ok","ocr_server":true,"llm_server":true}}
+  curl https://<workspace>--offline-ocr-web.<region>.modal.run/health/ready
+  # {"success":true,"request_id":"req_...","data":{"status":"ready","ocr_server":true}}
   ```
 
 #### 3. Run (temporary dev deployment + smoke test)
@@ -233,8 +229,8 @@ modal run modal_app.py
 ```
 
 `modal run` creates a temporary **dev** deployment (`...-web-dev....modal.run`),
-prints its URL, and the built-in smoke test polls `/health` until both
-`llama-server` processes report ready. Press `Ctrl+C` to end the run — the dev
+prints its URL, and the built-in smoke test polls `/health/ready` until the OCR
+`llama-server` reports ready. Press `Ctrl+C` to end the run — the dev
 endpoint is torn down with it (the Volume/model cache persists). Use `modal run`
 only for testing; use `modal deploy` (step 2) for the permanent live URL.
 
@@ -268,17 +264,15 @@ for the next 10 minutes of activity.
 
 #### Configuration
 
-At the top of `modal_app.py`:
+Configured via environment variables in `modal_app.py`:
 
-- `GPU = "T4"` (16 GB; fits the `lite` profile). `"L4"`/`"A10G"` (24 GB) are faster
-  but capacity can be unavailable in some regions — if the container never starts,
-  `modal app logs offline-ocr` shows `waiting to be scheduled on a GPU_<type> worker`;
-  change `GPU` and redeploy.
-- `PROFILE = "lite"` (Qwen3.5-4B; `"t4"` = 9B, needs a 24 GB GPU).
-- Scaling is pinned to `max_containers=1` because `/jobs` state is in-memory;
-  requests run concurrently but extraction itself is serialized by the pipeline lock.
-- `min_containers=0` means pay-per-use with a cold start after idle. Set
-  `min_containers=1` only if you accept 24/7 GPU billing for zero-latency starts.
+- `MODAL_GPU` (default `"T4"`, 16 GB, fits `lite`). `"L4"` / `"A10G"` (24 GB) are faster and fit `t4`.
+- `MODAL_PROFILE` (default `"lite"` = Qwen3.5-4B; `"t4"` = Qwen3.5-9B).
+- `MODAL_MIN_CONTAINERS` (default `0` = scale-to-zero; set `1` only if you want 24/7 warm GPU billing).
+- `MODAL_MAX_CONTAINERS` (default `1` because `/jobs` and per-container rate limiting are in-memory).
+- `MODAL_SCALEDOWN_SECONDS` (default `300`, 5 minutes).
+- `MODAL_MAX_CONCURRENT_INPUTS` (default `16`) and `GPU_CONCURRENCY` (default `2`, bounded semaphore around GPU inference while native extractors run concurrently).
+- `MODAL_WARMUP_LLM` (default `"false"` — warms up OCR server only; set `"true"` to also warm up LLM at startup).
 
 #### Notes & troubleshooting
 
@@ -315,51 +309,43 @@ At the top of `modal_app.py`:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/extract \
+  -u "username:password" \
   -F "files=@invoice.pdf" \
   -F "prompt=Extract invoice number, date, and total" \
-  -F "output_format=json"
+  -F "output_format=json" \
+  -F "page_range=1-2"
 ```
 
 #### External applications (`/extract` contract)
 
 `/extract` is synchronous: the same HTTP response returns the result on success
-or the error otherwise — no polling, no webhooks. Set your HTTP client timeout
-well above the worst-case extraction time (scanned PDFs can take minutes; the
-server-side function timeout is 30 minutes).
+or the error otherwise. Set your HTTP client timeout well above the worst-case
+extraction time (or use `/jobs/extract` + `/jobs/{job_id}` behind proxies with
+short timeouts like Cloudflare's 100s limit).
 
-Auth (when `API_KEY` or `UI_USER`/`UI_PASSWORD` is set): send HTTP Basic
-credentials in the `Authorization` header — the API key *is*
-Base64(`username:password`):
+Auth (when `UI_USER` and `UI_PASSWORD` are set): send HTTP Basic credentials:
 
 ```bash
-# Header style (Authorization: Basic <base64-key>)
-curl -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
-  -H "Authorization: Basic BASE64_USERNAME_PASSWORD" \
-  -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
-
-# Same thing via curl's -u (Postman: Authorization tab → Basic Auth)
 curl -u username:password -X POST https://<workspace>--offline-ocr-web.<region>.modal.run/extract \
-  -F "files=@invoice.pdf" -F "prompt=Extract invoice number, date, and total" -F "output_format=json"
+  -F "files=@invoice.pdf" \
+  -F "prompt=Extract invoice number, date, and total" \
+  -F "output_format=json"
 ```
 
 | Status | Meaning |
 |---|---|
-| `200` | Success: `{"success":true,"data":{"answer":"..."}}` |
-| `400` | Invalid input / unsupported file / processing input error |
-| `401` | Missing or wrong API key / credentials |
-| `413` | File exceeds `MAX_FILE_MB` |
-| `429` | Rate limit exceeded — back off for `Retry-After` seconds |
-| `500` | Processing failed on the server |
+| `200` | Success: `{"success":true,"data":{"answer":"..."}}` (`json` format returns minified JSON string) |
+| `400` | `BAD_REQUEST` — Invalid input, spoofed file signature, or processing error |
+| `401` | `UNAUTHORIZED` — Missing or invalid Basic credentials |
+| `413` | `FILE_TOO_LARGE` — File exceeds `MAX_FILE_MB` |
+| `429` | `RATE_LIMITED` — Per-container rate limit exceeded; back off for `Retry-After` seconds |
+| `500` | `INTERNAL_ERROR` — Processing failed on the server |
+| `503` | `SERVICE_UNAVAILABLE` — Model server not ready |
 
-Rate limiting is per API-key identity (falling back to IP) and also caps global
+Rate limiting is per-container (per username or IP) and also caps global
 queued extractions; see `EXTRACT_*` and `AUTH_MAX_ATTEMPTS_PER_MINUTE_IP` in
 `.env.example`. Uploads and generated output files are deleted immediately
-after the response (success or error) — use the `answer` in the response body.
-
-When only `UI_USER`/`UI_PASSWORD` are set, the API key is derived automatically
-as Base64(`username:password`) and sent via the `Authorization: Basic` header
-above. If `API_KEY` is set explicitly in `.env`/secret, the Basic credentials
-must match it the same way (its Base64 form or the raw `username:password` pair).
+after the response (success or error) — use `data.answer` in the response body.
 
 ### CLI Usage
 
@@ -389,4 +375,4 @@ Tests run offline against an in-process mock `llama-server`:
 - **Linux `CUDA Toolkit not found` / `Could not find nvcc`**: Run `sudo apt-get install -y nvidia-cuda-toolkit`, remove `src/runtime/bin/llama.cpp/build`, and re-run `bash scripts/setup.sh t4 cuda`.
 - **CUDA out of memory**: Set `MODEL_SWAP=true`, lower `LLM_CTX=8192` and `LLM_MAX_TOKENS=2048`, or switch to the `lite` profile.
 - **CPU-only mode**: Set `GPU_LAYERS=0` in `.env`.
-- **Network exposure**: When `APP_HOST` is not `127.0.0.1`/`localhost`, both `API_KEY` and `UI_USER`/`UI_PASSWORD` must be set in `.env`.
+- **Network exposure**: When `APP_HOST` is not `127.0.0.1`/`localhost`, `UI_USER` and `UI_PASSWORD` must be set in `.env`.

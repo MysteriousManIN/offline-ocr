@@ -57,6 +57,12 @@ class Result:
     extracted: str
     warnings: list[str] = field(default_factory=list)
     files: list[Path] = field(default_factory=list)
+    segments: list[Segment] = field(default_factory=list)
+    sha256: str = ""
+    mime_type: str = "application/octet-stream"
+    page_count: int = 0
+    cache_hit: bool = False
+    processing_ms: int = 0
 
 
 class Pipeline:
@@ -64,8 +70,13 @@ class Pipeline:
         self.s = settings
         self.manager = LlamaManager(settings)
         self.client = LlamaClient(settings, self.manager)
-        self.extractor = Extractor(settings, self.client.ocr)
-        self.lock = threading.Lock()  # Serialize GPU jobs within a single process
+        self.gpu_sem = threading.BoundedSemaphore(max(1, settings.gpu_concurrency))
+        self.extractor = Extractor(settings, self._bounded_ocr)
+        self._cleanup_lock = threading.Lock()
+
+    def _bounded_ocr(self, image) -> tuple[str, str]:
+        with self.gpu_sem:
+            return self.client.ocr(image)
 
     def run(self, files: list[Path], prompt: str = "", output_format: str = "auto",
             ocr_mode: str = "auto", visual: bool = False, page_range: str = "", progress=None) -> Result:
@@ -76,53 +87,90 @@ class Pipeline:
         if self.s.max_prompt_chars and len(prompt.strip()) > self.s.max_prompt_chars:
             raise ValueError(f"Prompt exceeds {self.s.max_prompt_chars} characters (MAX_PROMPT_CHARS)")
         say = progress or (lambda msg: log.info(msg))
-        with self.lock:
-            self._cleanup()
-            started = time.monotonic()
-            warnings, segments, images = [], [], []
-            for path in map(Path, files):
-                say(f"Extracting: {path.name}")
-                ex = self._extract(path, ocr_mode, visual, page_range)
-                warnings += ex.warnings
-                segments += [Segment(f"{path.name} | {s.label}", s.text, s.method) for s in ex.segments]
-                images += [(f"{path.name} | {label}", img) for label, img in ex.images]
-            extracted = "\n\n".join(f"### [{s.label}]\n{s.text}" for s in segments)
-            answer = extracted
-            if prompt.strip():
-                if not segments and not images:
-                    answer = "Not found: no content could be extracted from the document."
-                else:
-                    say("Applying your prompt")
-                    images = images[: self.s.max_visual_pages]
+        if self._cleanup_lock.acquire(blocking=False):
+            try:
+                self._cleanup()
+            finally:
+                self._cleanup_lock.release()
+        started = time.monotonic()
+        warnings, segments, images = [], [], []
+        doc_sha, doc_mime, total_pages, all_cached = "", "application/octet-stream", 0, True
+        for path in map(Path, files):
+            say(f"Extracting: {path.name}")
+            ex, sha, hit = self._extract(path, ocr_mode, visual, page_range)
+            doc_sha = doc_sha or sha
+            doc_mime = ex.mime_type
+            total_pages += ex.page_count
+            all_cached = all_cached and hit
+            warnings += ex.warnings
+            segments += [
+                Segment(f"{path.name} | {s.label}", s.text, s.method, s.page_number)
+                for s in ex.segments
+            ]
+            images += [(f"{path.name} | {label}", img) for label, img in ex.images]
+        extracted = "\n\n".join(f"### [{s.label}]\n{s.text}" for s in segments)
+        answer = extracted
+        if prompt.strip():
+            if not segments and not images:
+                answer = "Not found: no content could be extracted from the document."
+            else:
+                say("Applying your prompt")
+                images = images[: self.s.max_visual_pages]
+                with self.gpu_sem:
                     answer = self._answer(segments, images, prompt.strip(), output_format, warnings, say)
-                    if output_format == "json":
-                        parsed = parse_json(answer)
-                        if parsed is not None:
-                            answer = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-            result = Result(answer, extracted, warnings)
-            result.files = self._save(result, output_format)
-            log.info("Job done: %d file(s), %.1fs", len(files), time.monotonic() - started)
-            return result
+                if output_format == "json":
+                    parsed = parse_json(answer)
+                    if parsed is not None:
+                        answer = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        result = Result(
+            answer=answer,
+            extracted=extracted,
+            warnings=warnings,
+            segments=segments,
+            sha256=doc_sha,
+            mime_type=doc_mime,
+            page_count=total_pages,
+            cache_hit=all_cached,
+            processing_ms=elapsed_ms,
+        )
+        result.files = self._save(result, output_format)
+        log.info("Job done: %d file(s), %dms", len(files), elapsed_ms)
+        return result
 
     # ---------- extraction with cache ----------
-    def _extract(self, path: Path, ocr_mode: str, visual: bool, page_range: str = "") -> Extraction:
-        digest = hashlib.sha256()
+    def _extract(self, path: Path, ocr_mode: str, visual: bool, page_range: str = "") -> tuple[Extraction, str, bool]:
+        file_hash = hashlib.sha256()
         with open(path, "rb") as f:
             while block := f.read(1 << 20):
-                digest.update(block)
-        digest.update(json.dumps([path.suffix.lower(), ocr_mode, page_range.strip(), self.s.ocr.model,
-                                  self.s.ocr_prompt, self.s.pdf_dpi, self.s.ocr_max_side,
-                                  self.s.max_pages, self.s.max_rows]).encode())
-        cache = self.s.data_dir / "cache" / f"{digest.hexdigest()}.json"
+                file_hash.update(block)
+        sha_hex = file_hash.hexdigest()
+        cache_hash = hashlib.sha256(sha_hex.encode())
+        cache_hash.update(json.dumps([
+            path.suffix.lower(), ocr_mode, page_range.strip(), self.s.parser_version,
+            self.s.ocr.model, self.s.ocr_prompt, self.s.pdf_dpi, self.s.ocr_max_side,
+            self.s.max_pages, self.s.max_rows,
+        ]).encode())
+        cache = self.s.data_dir / "cache" / f"{cache_hash.hexdigest()}.json"
         if cache.exists() and not visual:
             data = json.loads(cache.read_text(encoding="utf-8"))
-            return Extraction([Segment(**s) for s in data["segments"]], data["warnings"])
+            ex = Extraction(
+                segments=[Segment(**s) for s in data["segments"]],
+                warnings=data["warnings"],
+                mime_type=data.get("mime_type", "application/octet-stream"),
+                page_count=data.get("page_count", 0),
+            )
+            return ex, sha_hex, True
         ex = self.extractor.extract(path, ocr_mode, keep_images=visual, page_range=page_range)
         tmp = cache.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"segments": [vars(s) for s in ex.segments], "warnings": ex.warnings},
-                                  ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps({
+            "segments": [vars(s) for s in ex.segments],
+            "warnings": ex.warnings,
+            "mime_type": ex.mime_type,
+            "page_count": ex.page_count,
+        }, ensure_ascii=False), encoding="utf-8")
         tmp.replace(cache)
-        return ex
+        return ex, sha_hex, False
 
     # ---------- prompt ----------
     def _ask(self, document: str, task: str, warnings: list, images=(), json_mode=False) -> str:

@@ -1,8 +1,7 @@
-"""In-memory rate limiter for /extract.
+"""Per-container in-memory rate limiter for /extract and /v1/extract.
 
-Valid because the deployment is a single container (single GPU): counters are
-globally consistent without Redis. Fixed 60s windows per identity (API-key
-username or IP), plus concurrent-inflight caps that callers release in finally.
+Acts as a per-container safety guard (fixed 60s windows per identity plus
+concurrent-inflight caps released in finally), NOT a global multi-container quota.
 """
 import math
 import threading

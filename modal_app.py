@@ -1,28 +1,31 @@
-"""Modal live deployment: FastAPI + Gradio-equivalent UI as one GPU web endpoint.
+"""Modal live deployment: FastAPI + Web UI as a GPU web endpoint.
 
 Deploy (first time):
     pip install modal
     modal setup                      # browser login, once
-    modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>
+    modal secret create offline-ocr-secrets API_KEY=<random-secret> UI_USER=<user> UI_PASSWORD=<password>
     modal deploy modal_app.py
 
-Auth: /extract requires HTTP Basic credentials (Authorization: Basic
-Base64 of "username:password", derived in src/config.py). In-memory rate limiting
-is valid because max_containers=1 (single GPU container).
-
-Architecture note: /jobs state and the extraction cache live in one container,
-so max_containers=1 is deliberate (sticky single container, concurrent inputs).
+Auth: /extract and /v1/extract accept X-API-Key, Authorization: Bearer <HMAC token>,
+or explicit UI_USER/UI_PASSWORD Basic credentials (never Base64-derived keys).
+Rate limiting in src/ratelimit.py is a per-container safety guard.
 """
+import os
 import threading
 from pathlib import Path
 
 import modal
 
-APP_NAME = "offline-ocr"
-GPU = "T4"            # 16 GB, fits PROFILE="lite". "L4"/"A10G" (24 GB) are faster
-                      # but may have no capacity in some regions; "t4" profile needs 24 GB.
-PROFILE = "lite"      # lite = Qwen3.5-4B (fits T4/L4), t4 = Qwen3.5-9B (use a 24 GB GPU)
+APP_NAME = os.getenv("MODAL_APP_NAME", "offline-ocr")
+GPU = os.getenv("MODAL_GPU", "T4")  # T4 (16 GB fits lite), L4/A10G (24 GB fits t4)
+PROFILE = os.getenv("MODAL_PROFILE", "lite")
 MINUTES = 60
+MIN_CONTAINERS = int(os.getenv("MODAL_MIN_CONTAINERS", "0"))
+MAX_CONTAINERS = int(os.getenv("MODAL_MAX_CONTAINERS", "1"))
+SCALEDOWN_SECONDS = int(os.getenv("MODAL_SCALEDOWN_SECONDS", str(5 * MINUTES)))
+MAX_CONCURRENT_INPUTS = int(os.getenv("MODAL_MAX_CONCURRENT_INPUTS", "16"))
+GPU_CONCURRENCY = os.getenv("GPU_CONCURRENCY", "2")
+WARMUP_LLM = os.getenv("MODAL_WARMUP_LLM", "false").lower() in {"1", "true", "yes"}
 VOLUME_PATH = "/runtime"           # mounted Modal Volume: models/ + data/
 CODE_PATH = "/workspace"
 LLAMA_BIN = "/usr/local/bin/llama-server"
@@ -112,6 +115,7 @@ image = (
         "LLAMA_AUTOSTART": "true",
         "MODEL_SWAP": "false",
         "GPU_LAYERS": "99",
+        "GPU_CONCURRENCY": GPU_CONCURRENCY,
         "MODELS_DIR": f"{VOLUME_PATH}/models",
         "DATA_DIR": f"{VOLUME_PATH}/data",
         "OCR_EXTRA_ARGS": "--flash-attn on",
@@ -141,13 +145,13 @@ app = modal.App(APP_NAME)
 
 
 def _warmup() -> None:
-    """Load both models into VRAM in the background while the user uploads."""
-    from src.api import pipeline, settings
+    """Load OCR server (and optionally LLM server if MODAL_WARMUP_LLM=true) into VRAM."""
+    from src.api import _START_LOCK, pipeline, settings
 
     try:
-        with pipeline.lock:
+        with _START_LOCK:
             pipeline.manager.ensure(settings.ocr)
-            if not settings.model_swap:
+            if WARMUP_LLM and not settings.model_swap:
                 pipeline.manager.ensure(settings.llm)
     except Exception:
         import logging
@@ -159,12 +163,12 @@ def _warmup() -> None:
     gpu=GPU,
     secrets=[app_secret],
     volumes={VOLUME_PATH: models_volume},
-    timeout=30 * MINUTES,        # max extraction time per request
-    scaledown_window=10 * MINUTES,  # keep GPU warm 10 min after last request
-    min_containers=0,            # 0 = pay-per-use (cold start on first visit)
-    max_containers=1,            # single GPU; rate-limit/job state is in-memory here
+    timeout=30 * MINUTES,
+    scaledown_window=SCALEDOWN_SECONDS,
+    min_containers=MIN_CONTAINERS,
+    max_containers=MAX_CONTAINERS,
 )
-@modal.concurrent(max_inputs=256)  # held sync /extract connections (threadpool matches)
+@modal.concurrent(max_inputs=MAX_CONCURRENT_INPUTS)
 @modal.asgi_app()
 def web():
     from src.api import app as fastapi_app
@@ -175,7 +179,7 @@ def web():
 
 @app.local_entrypoint()
 def smoke(test_timeout: int = 10 * MINUTES):
-    """modal run modal_app.py -- after deploy, poll /health until the GPU is ready."""
+    """modal run modal_app.py -- after deploy, poll /health/ready until OCR GPU is ready."""
     import json
     import time
     import urllib.request
@@ -185,13 +189,13 @@ def smoke(test_timeout: int = 10 * MINUTES):
     deadline = time.monotonic() + test_timeout
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(f"{url}/health", timeout=10) as r:
+            with urllib.request.urlopen(f"{url}/health/ready", timeout=10) as r:
                 body = json.load(r)
-            print("health:", json.dumps(body))
-            if body["data"]["ocr_server"] and body["data"]["llm_server"]:
-                print("OK: both llama-servers ready")
+            print("ready:", json.dumps(body))
+            if body.get("success") and body.get("data", {}).get("ocr_server"):
+                print("OK: OCR llama-server ready")
                 return
         except Exception as exc:
             print(f"waiting... ({exc})")
         time.sleep(10)
-    raise SystemExit("Timed out waiting for /health; check `modal app logs offline-ocr`")
+    raise SystemExit("Timed out waiting for /health/ready; check `modal app logs offline-ocr`")

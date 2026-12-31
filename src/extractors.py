@@ -41,7 +41,8 @@ OcrFn = Callable[[Image.Image], tuple[str, str]]
 class Segment:
     label: str
     text: str
-    method: str = "native"  # native | ocr
+    method: str = "native"  # native_pdf | native_docx | native_xlsx | native_pptx | native_text | glm_ocr
+    page_number: int = 1
 
 
 @dataclass
@@ -49,10 +50,12 @@ class Extraction:
     segments: list[Segment] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     images: list[tuple[str, Image.Image]] = field(default_factory=list)  # Visual mode
+    mime_type: str = "application/octet-stream"
+    page_count: int = 0
 
-    def add(self, label: str, text: str, method: str = "native") -> None:
+    def add(self, label: str, text: str, method: str = "native", page_number: int = 1) -> None:
         if text and text.strip():
-            self.segments.append(Segment(label, text.strip(), method))
+            self.segments.append(Segment(label, text.strip(), method, page_number))
 
 
 class Extractor:
@@ -74,7 +77,9 @@ class Extractor:
             raise ValueError(f"Unsupported file type: {ext or '(no extension)'}")
         if path.stat().st_size > self.s.max_file_mb * 1024 * 1024:
             raise ValueError(f"File exceeds {self.s.max_file_mb} MB limit")
+        Image.MAX_IMAGE_PIXELS = self.s.max_image_pixels
         out = Extraction()
+        out.mime_type = sniff_mime_and_validate(path, ext)
         self._dispatch(path, ext, out, ocr_mode, keep_images, page_range)
         if not out.segments:
             out.warnings.append(f"{path.name}: no text extracted")
@@ -97,9 +102,11 @@ class Extractor:
         elif ext in {".csv", ".tsv"}:
             text = read_text(path)
             rows = csv.reader(io.StringIO(text), delimiter="\t" if ext == ".tsv" else sniff(text))
-            out.add("table", self._table(rows, out, path.name))
+            out.page_count = max(out.page_count, 1)
+            out.add("table", self._table(rows, out, path.name), "native_text", 1)
         else:
-            out.add("text", read_text(path))
+            out.page_count = max(out.page_count, 1)
+            out.add("text", read_text(path), "native_text", 1)
 
     # ---------- helpers ----------
     def _table(self, rows, out: Extraction, name: str) -> str:
@@ -114,9 +121,9 @@ class Extractor:
                 break
         return markdown_table(data)
 
-    def _run_ocr(self, image: Image.Image, label: str, out: Extraction) -> None:
+    def _run_ocr(self, image: Image.Image, label: str, out: Extraction, page_number: int = 1) -> None:
         text, warning = self.ocr(image)
-        out.add(label, text, "ocr")
+        out.add(label, text, "glm_ocr", page_number)
         if warning:
             out.warnings.append(f"{label}: {warning}")
 
@@ -166,6 +173,7 @@ class Extractor:
         with pymupdf.open(path) as doc:
             if doc.needs_pass:
                 raise ValueError("PDF is password protected")
+            out.page_count = doc.page_count
             if page_range.strip():
                 indices = parse_page_range(page_range, doc.page_count)
                 if len(indices) > self.s.max_pages:
@@ -184,22 +192,25 @@ class Extractor:
                     if keep:
                         self._keep(image, label, out)
                     if use_ocr:
-                        self._run_ocr(image, label, out)
+                        self._run_ocr(image, label, out, i + 1)
                 else:
-                    out.add(label, page_text(page))
+                    out.add(label, page_text(page), "native_pdf", i + 1)
 
     def _image(self, path, out, mode, keep) -> None:
         with Image.open(path) as image:
+            frames = 0
             for i, frame in enumerate(ImageSequence.Iterator(image)):
                 if i >= self.s.max_pages or (i and path.suffix.lower() == ".gif"):
                     break
+                frames += 1
                 label = f"image {i + 1}"
                 if keep:
                     self._keep(frame, label, out)
                 if mode == "off":
                     out.warnings.append("OCR is off; skipped text extraction from image")
                     break
-                self._run_ocr(frame.copy(), label, out)
+                self._run_ocr(frame.copy(), label, out, i + 1)
+            out.page_count = max(out.page_count, frames or 1)
 
     def _docx(self, path, out, mode) -> None:
         doc = DocxDocument(path)
@@ -220,7 +231,8 @@ class Extractor:
                 level = style.removeprefix("Heading ")
                 prefix = "#" * int(level) + " " if level.isdigit() else ""
                 parts.append(prefix + block.text)
-        out.add("body", "\n".join(parts))
+        out.page_count = max(out.page_count, 1)
+        out.add("body", "\n".join(parts), "native_docx", 1)
 
         boxes = []
         for box in doc.element.body.iter(qn("w:txbxContent")):
@@ -271,9 +283,10 @@ class Extractor:
                 notes = slide.notes_slide.notes_text_frame.text
                 if notes.strip():
                     parts.append("Speaker notes: " + notes)
-            out.add(label, "\n".join(p for p in parts if p.strip()))
+            out.add(label, "\n".join(p for p in parts if p.strip()), "native_pptx", n)
             for i, blob in enumerate(pictures, 1):
                 self._embedded(blob, f"{label} picture {i}", out, mode)
+        out.page_count = max(out.page_count, len(slides))
 
     def _xlsx(self, path, out, mode) -> None:
         values = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -284,10 +297,11 @@ class Extractor:
                             formulas[sheet.title].iter_rows(values_only=True))
                 # Fall back to formula text when cached value is missing
                 rows = ([f if v is None else v for v, f in zip(vr, fr)] for vr, fr in pairs)
-                out.add(f"sheet {sheet.title}", self._table(rows, out, sheet.title))
+                out.add(f"sheet {sheet.title}", self._table(rows, out, sheet.title), "native_xlsx", 1)
         finally:
             values.close()
             formulas.close()
+        out.page_count = max(out.page_count, 1)
 
     def _xls(self, path, out) -> None:
         book = xlrd.open_workbook(path)
@@ -300,7 +314,53 @@ class Extractor:
                 return c.value
 
             rows = ([convert(c) for c in sheet.row(i)] for i in range(sheet.nrows))
-            out.add(f"sheet {sheet.name}", self._table(rows, out, sheet.name))
+            out.add(f"sheet {sheet.name}", self._table(rows, out, sheet.name), "native_xls", 1)
+        out.page_count = max(out.page_count, 1)
+
+
+_MIME_MAP = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".webp": "image/webp",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    ".xls": "application/vnd.ms-excel",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+}
+
+
+def sniff_mime_and_validate(path: Path, ext: str) -> str:
+    """Verify file magic bytes match the declared extension to block spoofed uploads."""
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if ext == ".pdf" and not head.startswith(b"%PDF-"):
+        raise ValueError("Invalid PDF signature")
+    if ext in {".docx", ".pptx", ".xlsx", ".xlsm"} and not head.startswith(b"PK\x03\x04"):
+        raise ValueError(f"Invalid Office archive signature for {ext}")
+    if ext == ".png" and not head.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG signature")
+    if ext in {".jpg", ".jpeg"} and not head.startswith(b"\xff\xd8\xff"):
+        raise ValueError("Invalid JPEG signature")
+    if ext == ".gif" and not head.startswith((b"GIF87a", b"GIF89a")):
+        raise ValueError("Invalid GIF signature")
+    if ext == ".bmp" and not head.startswith(b"BM"):
+        raise ValueError("Invalid BMP signature")
+    if ext in {".tif", ".tiff"} and not head.startswith((b"II*\x00", b"MM\x00*")):
+        raise ValueError("Invalid TIFF signature")
+    if ext == ".webp" and not (head.startswith(b"RIFF") and head[8:12] == b"WEBP"):
+        raise ValueError("Invalid WEBP signature")
+    return _MIME_MAP.get(ext, "application/octet-stream")
 
 
 def parse_page_range(spec: str, total_pages: int) -> list[int]:

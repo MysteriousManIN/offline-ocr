@@ -1,5 +1,4 @@
 """All settings loaded from .env. Platform (windows/linux) is resolved and validated here."""
-import base64
 import json
 import logging
 import os
@@ -84,33 +83,47 @@ class Settings:
         self.max_prompt_chars = _int("MAX_PROMPT_CHARS", 4000)
         self.max_rows = _int("MAX_ROWS_PER_SHEET", 20000)
         self.max_visual_pages = _int("MAX_VISUAL_PAGES", 4)
+        self.max_image_pixels = _int("MAX_IMAGE_PIXELS", 100_000_000)
         self.pdf_dpi = _int("PDF_DPI", 200)
         self.ocr_max_side = _int("OCR_MAX_SIDE", 2048)
 
+        self.gpu_concurrency = _int("GPU_CONCURRENCY", 2)
+        self.parser_version = _str("PARSER_VERSION", "1.0.0")
+        self.production_mode = _bool("PRODUCTION_MODE", False)
+
         self.host = _str("APP_HOST", "127.0.0.1")
-        self.ui_port = _int("UI_PORT", 7860)
         self.api_port = _int("API_PORT", 8000)
         self.ui_user = _str("UI_USER")
         self.ui_password = _str("UI_PASSWORD")
-        self.api_key = _str("API_KEY")
-        if not self.api_key and self.ui_user and self.ui_password:
-            # API key is Base64("username:password") unless set explicitly
-            self.api_key = base64.b64encode(f"{self.ui_user}:{self.ui_password}".encode()).decode()
-        # Rate limiting for /extract (in-memory; valid for single-container deploys)
+        self.cors_origins = [o.strip() for o in _str("CORS_ORIGINS").split(",") if o.strip()]
+        # Per-container safety rate limiting for /extract (not a global multi-container quota)
         self.extract_rate_per_minute = _int("EXTRACT_RATE_PER_MINUTE", 20)
         self.extract_max_concurrent_per_key = _int("EXTRACT_MAX_CONCURRENT_PER_KEY", 3)
         self.extract_max_queued = _int("EXTRACT_MAX_QUEUED", 100)
         self.auth_max_attempts_per_minute_ip = _int("AUTH_MAX_ATTEMPTS_PER_MINUTE_IP", 10)
         self.sync_threadpool = _int("SYNC_THREADPOOL", 256)
         self.log_max_bytes = _int("LOG_MAX_BYTES", 1_000_000)
-        self.share = _bool("GRADIO_SHARE", False)
 
         self.data_dir = _path(_str("DATA_DIR", str(RUNTIME_DIR / "data")))
         self.retention_hours = _int("RETENTION_HOURS", 24)
         self.console_log_level = _str("CONSOLE_LOG_LEVEL", "WARNING").upper()
         self.access_log = _bool("ACCESS_LOG", False)
+        self._validate()
         for sub in ("cache", "outputs", "logs", "tmp"):
             (self.data_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    def _validate(self) -> None:
+        for name, val in (
+            ("MAX_FILE_MB", self.max_file_mb),
+            ("MAX_PAGES", self.max_pages),
+            ("MAX_ROWS_PER_SHEET", self.max_rows),
+            ("MAX_IMAGE_PIXELS", self.max_image_pixels),
+            ("GPU_CONCURRENCY", self.gpu_concurrency),
+        ):
+            if val < 1:
+                raise ValueError(f"{name} must be >= 1 (got {val})")
+        if self.production_mode and not (self.ui_user and self.ui_password):
+            raise ValueError("PRODUCTION_MODE=true requires UI_USER and UI_PASSWORD")
 
     def _manifest(self) -> dict:
         file = self.models_dir / "manifest.json"
