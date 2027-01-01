@@ -179,6 +179,32 @@ def test_retention_cleanup_deletes_only_expired_files(pipeline):
         old.unlink(missing_ok=True)
 
 
+def test_blank_missing_json_becomes_null_others_empty():
+    from src.pipeline import blank_missing
+
+    # JSON: missing markers become null, recursively; real values untouched
+    out = blank_missing('{"a": "Not Found", "b": ["NOTFOUND", 5], "c": {"d": "no_data"}, "e": "Delhi"}', True)
+    assert json.loads(out) == {"a": None, "b": [None, 5], "c": {"d": None}, "e": "Delhi"}
+    assert blank_missing("Not found", True) == "{}"
+    # Text formats: missing values become empty, structure kept
+    assert blank_missing("Not found", False) == ""
+    assert blank_missing("Name: Not found\nCity: Delhi", False) == "Name: \nCity: Delhi"
+    assert blank_missing("a,NOTFOUND,b", False) == "a,,b"
+    table = blank_missing("| item | qty |\n|---|---|\n| Not found | 3 |", False)
+    assert "Not found" not in table and "| | 3 |" in table
+    # A mere mention inside a sentence is not a missing-value marker
+    assert blank_missing("Status not found in register", False) == "Status not found in register"
+
+
+def test_prompt_on_empty_extraction_returns_blank_not_not_found(pipeline, tmp_path):
+    Image.new("RGB", (300, 300), "white").save(tmp_path / "blank3.png")
+    as_json = pipeline.run([tmp_path / "blank3.png"], "Extract total", "json")
+    assert as_json.answer == "{}"
+    assert not any("valid JSON" in w for w in as_json.warnings)
+    as_text = pipeline.run([tmp_path / "blank3.png"], "Extract total", "text")
+    assert as_text.answer == ""
+
+
 def test_empty_extraction_is_not_cached(pipeline, tmp_path):
     Image.new("RGB", (300, 300), "white").save(tmp_path / "blank2.png")
     cache_dir = pipeline.s.data_dir / "cache"
@@ -255,6 +281,27 @@ def test_bad_inputs(pipeline, tmp_path):
         pipeline.run([tmp_path / "x.exe"])
     with pytest.raises(ValueError):
         pipeline.run([])
+
+
+def test_page_text_disables_table_detector_after_failure(pipeline):
+    class FakePage:
+        calls = 0
+
+        def find_tables(self):
+            FakePage.calls += 1
+            return None  # PyMuPDF returns None when the ML detector fails (e.g. ONNX bad allocation)
+
+        def get_text(self, *args, **kwargs):
+            return "plain page text"
+
+    extractor = pipeline.extractor
+    extractor._tables_ok = True
+    try:
+        assert extractor._page_text(FakePage()) == "plain page text"
+        assert extractor._page_text(FakePage()) == "plain page text"
+        assert FakePage.calls == 1  # detector is not retried on later pages
+    finally:
+        extractor._tables_ok = True
 
 
 def test_pdf_table_has_no_phantom_columns(pipeline, tmp_path):
