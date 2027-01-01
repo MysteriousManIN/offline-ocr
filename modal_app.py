@@ -3,7 +3,7 @@
 Deploy (first time):
     pip install modal
     modal setup                      # browser login, once
-    modal secret create offline-ocr-secrets API_KEY=<random-secret> UI_USER=<user> UI_PASSWORD=<password>
+    modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>  # optional; skip for no auth
     modal deploy modal_app.py
 
 Auth: /extract and /v1/extract accept X-API-Key, Authorization: Bearer <HMAC token>,
@@ -31,10 +31,28 @@ CODE_PATH = "/workspace"
 LLAMA_BIN = "/usr/local/bin/llama-server"
 
 models_volume = modal.Volume.from_name("offline-ocr-runtime", create_if_missing=True)
-# Create before deploying:
+# Optional HTTP Basic auth secret. Create it before deploying if auth is wanted:
 #   modal secret create offline-ocr-secrets UI_USER=<user> UI_PASSWORD=<password>
-# API_KEY is derived as Base64("username:password") unless set explicitly.
-app_secret = modal.Secret.from_name("offline-ocr-secrets")
+# If the secret does not exist (never created, or deleted), it is not attached
+# at all and the app deploys/runs without auth (no UI_USER/UI_PASSWORD is set
+# in the container, so src/api.py skips its auth checks). Referencing a missing
+# secret would make `modal deploy` fail, hence the existence check here.
+SECRET_NAME = "offline-ocr-secrets"
+
+
+def _resolve_secret():
+    try:
+        return modal.Secret.from_name(SECRET_NAME).hydrate()
+    except modal.exception.NotFoundError:
+        print(f"auth secret '{SECRET_NAME}' not found; deploying without auth")
+        return None
+    except Exception as exc:  # e.g. no credentials/network while importing in a build container
+        print(f"warning: could not check auth secret '{SECRET_NAME}' ({exc}); deploying without it")
+        return None
+
+
+app_secret = _resolve_secret()
+SECRETS = [app_secret] if app_secret is not None else []
 
 
 # Fallback for the build container, which imports this file from /root without
@@ -135,7 +153,7 @@ image = (
     .run_function(
         _download_models,
         volumes={VOLUME_PATH: models_volume},
-        secrets=[app_secret],
+        secrets=SECRETS,
         timeout=2 * 60 * MINUTES,
         cpu=8,
     )
@@ -161,7 +179,7 @@ def _warmup() -> None:
 @app.function(
     image=image,
     gpu=GPU,
-    secrets=[app_secret],
+    secrets=SECRETS,
     volumes={VOLUME_PATH: models_volume},
     timeout=30 * MINUTES,
     scaledown_window=SCALEDOWN_SECONDS,
