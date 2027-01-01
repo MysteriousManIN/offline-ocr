@@ -80,6 +80,7 @@ class Settings:
 
         self.max_file_mb = _int("MAX_FILE_MB", 100)
         self.max_pages = _int("MAX_PAGES", 200)
+        self.max_pdf_pages = _int("MAX_PDF_PAGES", 10)  # PDFs: error (not truncate) above this
         self.max_prompt_chars = _int("MAX_PROMPT_CHARS", 4000)
         self.max_rows = _int("MAX_ROWS_PER_SHEET", 20000)
         self.max_visual_pages = _int("MAX_VISUAL_PAGES", 4)
@@ -88,7 +89,7 @@ class Settings:
         self.ocr_max_side = _int("OCR_MAX_SIDE", 2048)
 
         self.gpu_concurrency = _int("GPU_CONCURRENCY", 2)
-        self.parser_version = _str("PARSER_VERSION", "1.0.0")
+        self.parser_version = _str("PARSER_VERSION", "1.1.0")
         self.production_mode = _bool("PRODUCTION_MODE", False)
 
         self.host = _str("APP_HOST", "127.0.0.1")
@@ -105,7 +106,7 @@ class Settings:
         self.log_max_bytes = _int("LOG_MAX_BYTES", 1_000_000)
 
         self.data_dir = _path(_str("DATA_DIR", str(RUNTIME_DIR / "data")))
-        self.retention_hours = _int("RETENTION_HOURS", 24)
+        self.retention_hours = _int("RETENTION_HOURS", 168)  # 7 days; 0 disables expiry
         self.console_log_level = _str("CONSOLE_LOG_LEVEL", "WARNING").upper()
         self.access_log = _bool("ACCESS_LOG", False)
         self._validate()
@@ -116,6 +117,7 @@ class Settings:
         for name, val in (
             ("MAX_FILE_MB", self.max_file_mb),
             ("MAX_PAGES", self.max_pages),
+            ("MAX_PDF_PAGES", self.max_pdf_pages),
             ("MAX_ROWS_PER_SHEET", self.max_rows),
             ("MAX_IMAGE_PIXELS", self.max_image_pixels),
             ("GPU_CONCURRENCY", self.gpu_concurrency),

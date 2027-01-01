@@ -110,6 +110,84 @@ def test_pdf_native_and_scanned_pages(pipeline, tmp_path):
     assert "real text layer 12345" in text and "SCANNED INVOICE 42" in text
 
 
+def test_pdf_visual_mode_keeps_native_text_and_caches_segments(pipeline, tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Digital certificate text layer 98765")
+    path = tmp_path / "cert.pdf"
+    doc.save(path)
+    cache_dir = pipeline.s.data_dir / "cache"
+    before = {p.name for p in cache_dir.iterdir()}
+    result = pipeline.run([path], visual=True)
+    assert "98765" in result.extracted
+    assert not any("no text extracted" in w for w in result.warnings)
+    # A visual run with real segments still writes the cache (for later text-only
+    # runs); only empty extractions are kept out of the cache
+    new_files = {p.name for p in cache_dir.iterdir()} - before
+    assert len(new_files) == 1
+    cached = json.loads((cache_dir / new_files.pop()).read_text(encoding="utf-8"))
+    assert any("98765" in s["text"] for s in cached["segments"])
+    follow_up = pipeline.run([path])
+    assert "98765" in follow_up.extracted and follow_up.cache_hit
+
+
+def test_pdf_image_text_extracted_alongside_native_text(pipeline, tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    # Enough native text that auto mode would skip whole-page OCR entirely
+    for line in range(8):
+        page.insert_text((72, 40 + line * 14), "Native header text for the digital layer of this page")
+    picture().save(tmp_path / "scan.png")
+    page.insert_image(pymupdf.Rect(72, 120, 500, 420), filename=str(tmp_path / "scan.png"))
+    path = tmp_path / "mixed-image.pdf"
+    doc.save(path)
+    text = pipeline.run([path]).extracted
+    assert "digital layer" in text and "SCANNED INVOICE 42" in text
+
+
+def test_pdf_small_logo_image_is_not_ocrd(pipeline, tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Certificate text with a small logo beside it")
+    picture().save(tmp_path / "logo.png")
+    page.insert_image(pymupdf.Rect(72, 100, 120, 150), filename=str(tmp_path / "logo.png"))
+    path = tmp_path / "logo.pdf"
+    doc.save(path)
+    text = pipeline.run([path]).extracted
+    assert "small logo beside it" in text and "SCANNED INVOICE 42" not in text
+
+
+def test_retention_cleanup_deletes_only_expired_files(pipeline):
+    cache_dir = pipeline.s.data_dir / "cache"
+    old, fresh = cache_dir / "expired-old.json", cache_dir / "fresh-6d.json"
+    now = time.time()
+    for path, age_days in ((old, 8), (fresh, 6)):
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (now - age_days * 86400, now - age_days * 86400))
+    try:
+        assert pipeline.cleanup_expired() >= 1
+        assert not old.exists() and fresh.exists()  # 8d > 7d retention, 6d kept
+        # Retention disabled (0) must never delete, however old the file is
+        old.write_text("{}", encoding="utf-8")
+        os.utime(old, (now - 30 * 86400, now - 30 * 86400))
+        original, pipeline.s.retention_hours = pipeline.s.retention_hours, 0
+        try:
+            assert pipeline.cleanup_expired() == 0 and old.exists()
+        finally:
+            pipeline.s.retention_hours = original
+    finally:
+        fresh.unlink(missing_ok=True)
+        old.unlink(missing_ok=True)
+
+
+def test_empty_extraction_is_not_cached(pipeline, tmp_path):
+    Image.new("RGB", (300, 300), "white").save(tmp_path / "blank2.png")
+    cache_dir = pipeline.s.data_dir / "cache"
+    before = {p.name for p in cache_dir.iterdir()}
+    result = pipeline.run([tmp_path / "blank2.png"])
+    assert result.extracted == "" and result.warnings
+    assert {p.name for p in cache_dir.iterdir()} == before
+
+
 def test_office_and_text_formats(pipeline, tmp_path):
     d = docx.Document()
     d.add_heading("Report", 1)
@@ -294,6 +372,24 @@ def test_pdf_page_range_and_max_prompt_chars(pipeline, tmp_path):
             pipeline.run([pdf_path], prompt="This prompt is definitely longer than 10 chars")
     finally:
         pipeline.s.max_prompt_chars = old_limit
+
+
+def test_pdf_over_max_pages_errors(pipeline, tmp_path):
+    doc = pymupdf.open()
+    for i in range(1, 13):
+        doc.new_page().insert_text((72, 72), f"Content of page number {i} is here")
+    path = tmp_path / "twelve.pdf"
+    doc.save(path)
+    # 12 pages with no range exceeds MAX_PDF_PAGES (10): error, not silent truncation
+    with pytest.raises(ValueError, match="MAX_PDF_PAGES"):
+        pipeline.run([path])
+    # Selecting exactly 10 pages via page_range is allowed
+    res = pipeline.run([path], page_range="3-12")
+    assert len(res.segments) == 10
+    assert "page number 3 is here" in res.extracted and "page number 12 is here" in res.extracted
+    # Selecting 11 pages is an error too
+    with pytest.raises(ValueError, match="MAX_PDF_PAGES"):
+        pipeline.run([path], page_range="1-11")
 
 
 def test_ui_credentials_and_production_mode(tmp_path, monkeypatch):
