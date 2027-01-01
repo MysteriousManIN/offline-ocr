@@ -344,7 +344,7 @@
                   <span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-low border border-outline-variant px-2 py-0.5 rounded-lg">Optional</span>
                 </td>
                 <td class="px-5 py-4 align-top font-body-sm text-body-sm text-on-surface">
-                  1-indexed PDF page number or range (e.g., <code>1</code>, <code>2-5</code>, <code>1,3,5-7</code>).
+                  1-indexed PDF page number or range (e.g., <code>1</code>, <code>2-5</code>, <code>1,3,5-7</code>). PDFs are limited to <code>MAX_PDF_PAGES</code> (default 10) scanned pages — more than that is an error.
                 </td>
               </tr>
             </tbody>
@@ -776,7 +776,7 @@ Base URL: \`${origin}\`
 - \`X-Request-ID: <id>\` — Optional trace ID echoed in response headers and JSON envelopes (auto-generated as \`req_...\` if omitted).
 
 ## Limits & Rate Limiting
-- \`POST /extract\`: max \`MAX_FILE_MB\` (default 100 MB), \`MAX_PAGES\` (default 200), \`MAX_PROMPT_CHARS\` (default 4000).
+- \`POST /extract\`: max \`MAX_FILE_MB\` (default 100 MB), \`MAX_PAGES\` (default 200), \`MAX_PDF_PAGES\` (default 10, PDF only — more scanned pages is an error), \`MAX_PROMPT_CHARS\` (default 4000).
 - Rate limits return \`429 RATE_LIMITED\` with \`Retry-After\`, \`X-RateLimit-Limit\`, and \`X-RateLimit-Remaining\`.
 
 ---
@@ -788,7 +788,7 @@ Base URL: \`${origin}\`
 - \`output_format\` (enum: \`auto | markdown | text | json | csv | toon\`, default: \`auto\`): \`json\` returns minified JSON string in \`data.answer\`.
 - \`ocr_mode\` (enum: \`auto | force | off\`, default: \`auto\`).
 - \`visual\` (boolean, default: \`false\`): Send rendered page images to prompt model for signatures/stamps/charts.
-- \`page_range\` (string, optional): 1-indexed PDF page number or range.
+- \`page_range\` (string, optional): 1-indexed PDF page number or range (max 10 pages per PDF scan; more is an error).
 
 **Example cURL:**
 \`\`\`bash

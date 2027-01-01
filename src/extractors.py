@@ -127,7 +127,8 @@ class Extractor:
         if warning:
             out.warnings.append(f"{label}: {warning}")
 
-    def _embedded(self, blob: bytes, label: str, out: Extraction, mode: str) -> None:
+    def _embedded(self, blob: bytes, label: str, out: Extraction, mode: str,
+                  page_number: int = 1) -> None:
         if mode == "off":
             return
         try:
@@ -135,7 +136,7 @@ class Extractor:
                 if image.width < 100 or image.height < 40:  # Skip small icons / bullets
                     return
                 image.load()
-                self._run_ocr(image, label, out)
+                self._run_ocr(image, label, out, page_number)
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             out.warnings.append(f"{label}: failed to read image ({type(exc).__name__})")
 
@@ -176,25 +177,64 @@ class Extractor:
             out.page_count = doc.page_count
             if page_range.strip():
                 indices = parse_page_range(page_range, doc.page_count)
-                if len(indices) > self.s.max_pages:
-                    out.warnings.append(f"{path.name}: truncated to first {self.s.max_pages} selected pages")
-                    indices = indices[: self.s.max_pages]
             else:
-                if doc.page_count > self.s.max_pages:
-                    out.warnings.append(f"{path.name}: processed {self.s.max_pages} of {doc.page_count} pages")
-                indices = list(range(min(doc.page_count, self.s.max_pages)))
+                indices = list(range(doc.page_count))
+            if len(indices) > self.s.max_pdf_pages:
+                raise ValueError(
+                    f"{path.name}: {len(indices)} PDF pages to scan exceeds the maximum of "
+                    f"{self.s.max_pdf_pages} pages (MAX_PDF_PAGES). "
+                    "Use page_range to select up to that many pages.")
+            seen_xrefs: set[int] = set()
+            embedded_count = 0
             for i in indices:
                 page, label = doc[i], f"page {i + 1}"
                 native = page.get_text("text").strip()
                 use_ocr = mode == "force" or (mode == "auto" and needs_ocr(page, native))
+                page_ocrd = False
                 if use_ocr or keep:
                     image = render(page, self.s.pdf_dpi)
                     if keep:
                         self._keep(image, label, out)
                     if use_ocr:
+                        before = len(out.segments)
                         self._run_ocr(image, label, out, i + 1)
-                else:
+                        page_ocrd = len(out.segments) > before
+                        if not page_ocrd and native:
+                            # OCR came back empty; keep the page's own text layer
+                            out.add(label, page_text(page), "native_pdf", i + 1)
+                if not use_ocr:
                     out.add(label, page_text(page), "native_pdf", i + 1)
+                if mode != "off" and not page_ocrd and embedded_count < self.s.max_pages:
+                    # Text may live inside an embedded image even when the page
+                    # has a usable text layer (scanned annexure, photo, screenshot)
+                    embedded_count += self._pdf_embedded_images(doc, page, label, out, i + 1, seen_xrefs)
+
+    def _pdf_embedded_images(self, doc, page, label, out, page_number, seen_xrefs) -> int:
+        """OCR large embedded images on a natively-read page; returns how many were sent to OCR."""
+        area = abs(page.rect)
+        if not area:
+            return 0
+        sent = 0
+        # xrefs=True: info["xref"] is the document xref ("number" is just a list ordinal)
+        for n, info in enumerate(page.get_image_info(xrefs=True), 1):
+            xref = info["xref"]
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            if sent >= self.s.max_pages:
+                break
+            # Logos, stamps and photos cover a tiny fraction of the page; a
+            # scanned document/screenshot stands out by covering a real area
+            if abs(pymupdf.Rect(info["bbox"]) & page.rect) / area < 0.05:
+                continue
+            try:
+                blob = doc.extract_image(xref)["image"]
+            except (KeyError, RuntimeError, ValueError):  # e.g. soft-mask xrefs are listed as images
+                log.warning("embedded image extract failed", exc_info=True)
+                continue
+            sent += 1
+            self._embedded(blob, f"{label} image {n}", out, "auto", page_number)
+        return sent
 
     def _image(self, path, out, mode, keep) -> None:
         with Image.open(path) as image:

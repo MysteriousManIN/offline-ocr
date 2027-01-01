@@ -19,6 +19,8 @@ Prompt ---------------------------------------------> Qwen3.5 (:8082) -> Output 
   - `t4` profile (12-16 GB+ VRAM): `unsloth/Qwen3.5-9B-GGUF` (`UD-Q4_K_XL` + `mmproj-F16`)
   - `lite` profile (6-8 GB VRAM or CPU): `unsloth/Qwen3.5-4B-GGUF` (`Q4_K_M` + `mmproj-F16`)
 - Set `MODEL_SWAP=true` in `.env` on 6-8 GB VRAM GPUs so only one model is loaded at a time.
+- **PDF pages are hybrid per page**: native text is used when usable; otherwise the rendered page goes to GLM-OCR. Even on pages with a usable text layer, large embedded images (covering at least 5% of the page — scanned annexures, screenshots, photos of documents) are OCR'd individually, so text that exists only inside an image is not missed. Small logos, stamps, and photos are skipped, repeated images are OCR'd once, and nothing is double-OCR'd when the whole page was already OCR'd. If whole-page OCR returns empty text, the native text layer is kept as a fallback.
+- **Visual mode keeps the text layer**: with `visual=true` the rendered page images are sent to the prompt model, and the page's extracted text is included as well (not dropped).
 
 ## Project Structure
 
@@ -58,10 +60,16 @@ ocr/
 
 ## Supported Formats
 
-- **Documents & Images**: `.pdf` (per-page hybrid: native text vs. OCR), `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.gif`
+- **Documents & Images**: `.pdf` (per-page hybrid: native text vs. OCR, plus OCR of large embedded images; max 10 scanned pages per PDF — see below), `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.gif`
 - **Office & Spreadsheets**: `.docx`, `.pptx`, `.xlsx`, `.xlsm`, `.xls`, `.csv`, `.tsv`
 - **Legacy Office (requires LibreOffice)**: `.doc`, `.odt`, `.rtf`, `.ppt`, `.odp`, `.ods`
 - **Text & Markup**: `.txt`, `.md`, `.markdown`, `.log`, `.json`, `.xml`, `.yaml`, `.yml`
+
+## PDF Page Limit, Extraction Cache & Retention
+
+- **Maximum 10 PDF pages per scan (`MAX_PDF_PAGES`, default `10`)**: the pages to scan are those selected by `page_range`, or all pages when no range is given. Scanning more than the limit is a hard **error** (`400 BAD_REQUEST`), not a silent truncation. A large PDF is fine as long as `page_range` selects at most 10 pages (for example `page_range=90-95` on a 100-page PDF). Raise `MAX_PDF_PAGES` in `.env` (and restart) only if you really need bigger scans. `MAX_PAGES` (default `200`) still governs the other multi-page formats (PPTX slides, image frames).
+- **Extraction cache** (`data/cache`, one hash-keyed `.json` per file + settings combination): only **non-empty** extractions are cached, so a failed or blank extraction is retried on the next run instead of replaying "no text extracted" forever. The cache key includes the file hash, `ocr_mode`, `page_range`, `PARSER_VERSION`, model/prompt settings, and the page limits — changing any of them produces a new cache file name. Visual runs never read the cache (they need freshly rendered page images), but they do write it when the extraction produced segments, so a later text-only run of the same file is served from cache.
+- **Retention (`RETENTION_HOURS`, default `168` = 7 days)**: a background cleanup thread sweeps at startup and then **daily** for the life of the process, deleting `cache/` and `outputs/` items older than the window (so a file can live 7–8 days: it is removed at the first sweep after crossing the cutoff). The number of deleted items is logged as `expired cleanup: deleted N item(s) older than 168h`. Set `RETENTION_HOURS=0` to disable expiry entirely.
 
 ## Setup (Bash — Windows Git Bash & Linux)
 
@@ -280,8 +288,9 @@ Configured via environment variables in `modal_app.py`:
   in the image); all other formats work as locally.
 - After every extraction (success **and** error) the uploaded temp files/folders
   and the generated outputs folder are deleted immediately; only the extraction
-  cache (`data/cache`, hash-keyed) is retained. External clients must use the
-  `answer` returned in the response — there is no later file download.
+  cache (`data/cache`, hash-keyed) is retained, subject to `RETENTION_HOURS`
+  (default 7 days — swept at container start and then daily). External clients
+  must use the `answer` returned in the response — there is no later file download.
 - `/extract` is rate limited per API-key identity / IP (in-memory, single
   container): `EXTRACT_RATE_PER_MINUTE`, `EXTRACT_MAX_CONCURRENT_PER_KEY`,
   `EXTRACT_MAX_QUEUED`, `AUTH_MAX_ATTEMPTS_PER_MINUTE_IP`. Over-limit requests
@@ -335,7 +344,7 @@ curl -u username:password -X POST https://<workspace>--offline-ocr-web.<region>.
 | Status | Meaning |
 |---|---|
 | `200` | Success: `{"success":true,"data":{"answer":"..."}}` (`json` format returns minified JSON string) |
-| `400` | `BAD_REQUEST` — Invalid input, spoofed file signature, or processing error |
+| `400` | `BAD_REQUEST` — Invalid input, spoofed file signature, PDF exceeding `MAX_PDF_PAGES` scanned pages, or processing error |
 | `401` | `UNAUTHORIZED` — Missing or invalid Basic credentials |
 | `413` | `FILE_TOO_LARGE` — File exceeds `MAX_FILE_MB` |
 | `429` | `RATE_LIMITED` — Per-container rate limit exceeded; back off for `Retry-After` seconds |
@@ -376,3 +385,6 @@ Tests run offline against an in-process mock `llama-server`:
 - **CUDA out of memory**: Set `MODEL_SWAP=true`, lower `LLM_CTX=8192` and `LLM_MAX_TOKENS=2048`, or switch to the `lite` profile.
 - **CPU-only mode**: Set `GPU_LAYERS=0` in `.env`.
 - **Network exposure**: When `APP_HOST` is not `127.0.0.1`/`localhost`, `UI_USER` and `UI_PASSWORD` must be set in `.env`.
+- **PDF rejected with "exceeds the maximum of 10 pages (MAX_PDF_PAGES)"**: select at most 10 pages with `page_range` (for example `page_range=1-10`), or raise `MAX_PDF_PAGES` in `.env` and restart.
+- **No cache file appears after a run**: empty extractions (blank file, or OCR and the text layer both empty) are deliberately not cached and are retried next time. Note the file name is a hash of content + settings, so after changing settings (for example `PARSER_VERSION`) a differently named `.json` is expected. Visual runs also never read the cache.
+- **Old cache/output files not expiring**: expiry runs at startup and then daily — check `app.log` for `expired cleanup: deleted N item(s)`. `RETENTION_HOURS=0` disables expiry entirely.

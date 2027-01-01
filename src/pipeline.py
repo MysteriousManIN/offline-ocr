@@ -73,6 +73,9 @@ class Pipeline:
         self.gpu_sem = threading.BoundedSemaphore(max(1, settings.gpu_concurrency))
         self.extractor = Extractor(settings, self._bounded_ocr)
         self._cleanup_lock = threading.Lock()
+        # Startup + daily expiry sweep for the life of the process: a server
+        # started once still deletes files older than the retention window
+        threading.Thread(target=self._cleanup_loop, daemon=True).start()
 
     def _bounded_ocr(self, image) -> tuple[str, str]:
         with self.gpu_sem:
@@ -87,11 +90,6 @@ class Pipeline:
         if self.s.max_prompt_chars and len(prompt.strip()) > self.s.max_prompt_chars:
             raise ValueError(f"Prompt exceeds {self.s.max_prompt_chars} characters (MAX_PROMPT_CHARS)")
         say = progress or (lambda msg: log.info(msg))
-        if self._cleanup_lock.acquire(blocking=False):
-            try:
-                self._cleanup()
-            finally:
-                self._cleanup_lock.release()
         started = time.monotonic()
         warnings, segments, images = [], [], []
         doc_sha, doc_mime, total_pages, all_cached = "", "application/octet-stream", 0, True
@@ -149,19 +147,23 @@ class Pipeline:
         cache_hash.update(json.dumps([
             path.suffix.lower(), ocr_mode, page_range.strip(), self.s.parser_version,
             self.s.ocr.model, self.s.ocr_prompt, self.s.pdf_dpi, self.s.ocr_max_side,
-            self.s.max_pages, self.s.max_rows,
+            self.s.max_pages, self.s.max_pdf_pages, self.s.max_rows,
         ]).encode())
         cache = self.s.data_dir / "cache" / f"{cache_hash.hexdigest()}.json"
         if cache.exists() and not visual:
             data = json.loads(cache.read_text(encoding="utf-8"))
-            ex = Extraction(
-                segments=[Segment(**s) for s in data["segments"]],
-                warnings=data["warnings"],
-                mime_type=data.get("mime_type", "application/octet-stream"),
-                page_count=data.get("page_count", 0),
-            )
-            return ex, sha_hex, True
+            if data.get("segments"):  # Never replay an empty (failed) extraction from cache
+                ex = Extraction(
+                    segments=[Segment(**s) for s in data["segments"]],
+                    warnings=data["warnings"],
+                    mime_type=data.get("mime_type", "application/octet-stream"),
+                    page_count=data.get("page_count", 0),
+                )
+                return ex, sha_hex, True
         ex = self.extractor.extract(path, ocr_mode, keep_images=visual, page_range=page_range)
+        if not ex.segments:
+            # Never cache an empty extraction; it would replay "no text" forever
+            return ex, sha_hex, False
         tmp = cache.with_suffix(".tmp")
         tmp.write_text(json.dumps({
             "segments": [vars(s) for s in ex.segments],
@@ -281,17 +283,30 @@ class Pipeline:
             files.append(folder / "answer.csv")
         return files
 
-    def _cleanup(self) -> None:
+    def cleanup_expired(self) -> int:
+        """Delete cache/output items older than retention_hours; returns count removed."""
         if not self.s.retention_hours:
-            return
+            return 0
         cutoff = time.time() - self.s.retention_hours * 3600
-        for sub in ("outputs", "cache"):
-            for item in (self.s.data_dir / sub).iterdir():
-                try:
-                    if item.stat().st_mtime < cutoff:
-                        shutil.rmtree(item) if item.is_dir() else item.unlink()
-                except OSError:
-                    log.warning("cleanup failed: %s", item, exc_info=True)
+        deleted = 0
+        with self._cleanup_lock:
+            for sub in ("outputs", "cache"):
+                for item in (self.s.data_dir / sub).iterdir():
+                    try:
+                        if item.stat().st_mtime < cutoff:
+                            shutil.rmtree(item) if item.is_dir() else item.unlink()
+                            deleted += 1
+                    except OSError:
+                        log.warning("cleanup failed: %s", item, exc_info=True)
+        if deleted:
+            log.info("expired cleanup: deleted %d item(s) older than %dh",
+                     deleted, self.s.retention_hours)
+        return deleted
+
+    def _cleanup_loop(self) -> None:
+        while True:
+            self.cleanup_expired()
+            time.sleep(24 * 3600)  # daily sweep; first pass runs at startup
 
 
 def make_chunks(segments: list[Segment], budget: int, count) -> list[str]:
