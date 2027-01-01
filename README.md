@@ -270,6 +270,26 @@ and Volume are cached, this takes under a minute; the first request pays a cold
 start while the models reload into VRAM (~30-60 seconds), after which it is warm
 for the next 10 minutes of activity.
 
+#### Delete or rotate the HTTP Basic auth secret
+
+Delete the secret created in step 1 (removes the username/password):
+
+```bash
+modal secret delete offline-ocr-secrets
+```
+
+> Warning: `modal_app.py` attaches this secret to both functions, so after deleting
+> it the next `modal deploy` will fail until you either recreate the secret
+> (step 1) or remove `app_secret`/`secrets=[app_secret]` from `modal_app.py`
+> and redeploy to run without auth.
+
+To only change the credentials (rotate), there is no need to delete first —
+overwrite in place:
+
+```bash
+modal secret create offline-ocr-secrets --force UI_USER=<new-username> UI_PASSWORD=<new-password>
+```
+
 #### Configuration
 
 Configured via environment variables in `modal_app.py`:
@@ -302,17 +322,8 @@ Configured via environment variables in `modal_app.py`:
   `modal volume ls offline-ocr-runtime` lists cached models.
 - If OCR/LLM servers stay down, check the logs first — `llama-server` must accept
   the `--mmproj` flag (needs a recent build; that is why `full-cuda-b11206` is pinned).
-- Delete auth credentials (removes username/password and the derived API key):
-
-  ```bash
-  modal secret delete offline-ocr-secrets
-  ```
-
-  Warning: `modal_app.py` attaches this secret to both functions, so after deleting
-  it the next `modal deploy` will fail until you either recreate the secret
-  (step 1) or remove `app_secret`/`secrets=[app_secret]` from `modal_app.py`
-  and redeploy to run without auth. To only rotate credentials, overwrite in
-  place instead: `modal secret create offline-ocr-secrets --force UI_USER=... UI_PASSWORD=...`
+- Delete or rotate the auth secret: see *Delete or rotate the HTTP Basic auth
+  secret* above.
 
 ### API Example
 
