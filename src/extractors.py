@@ -62,6 +62,7 @@ class Extractor:
     def __init__(self, settings: Settings, ocr: OcrFn) -> None:
         self.s = settings
         self.ocr = ocr
+        self._tables_ok = True  # Flipped off permanently if the ML table detector fails
 
     def extract(
         self,
@@ -120,6 +121,18 @@ class Extractor:
                 data = data[: self.s.max_rows]
                 break
         return markdown_table(data)
+
+    def _page_text(self, page) -> str:
+        """Native page text with tables; plain-text fallback if table detection fails."""
+        if not self._tables_ok:
+            return page.get_text("text", sort=True)
+        try:
+            return page_text(page)
+        except Exception as exc:  # Table detection is optional; never lose plain text
+            # e.g. ONNX "bad allocation" under memory pressure: fail once, don't retry per page
+            self._tables_ok = False
+            log.warning("table detection failed (%s: %s); using plain text", type(exc).__name__, exc)
+            return page.get_text("text", sort=True)
 
     def _run_ocr(self, image: Image.Image, label: str, out: Extraction, page_number: int = 1) -> None:
         text, warning = self.ocr(image)
@@ -201,9 +214,9 @@ class Extractor:
                         page_ocrd = len(out.segments) > before
                         if not page_ocrd and native:
                             # OCR came back empty; keep the page's own text layer
-                            out.add(label, page_text(page), "native_pdf", i + 1)
+                            out.add(label, self._page_text(page), "native_pdf", i + 1)
                 if not use_ocr:
-                    out.add(label, page_text(page), "native_pdf", i + 1)
+                    out.add(label, self._page_text(page), "native_pdf", i + 1)
                 if mode != "off" and not page_ocrd and embedded_count < self.s.max_pages:
                     # Text may live inside an embedded image even when the page
                     # has a usable text layer (scanned annexure, photo, screenshot)
@@ -448,12 +461,15 @@ def render(page, dpi: int) -> Image.Image:
 
 
 def page_text(page) -> str:
-    """Extract native text and convert detected tables to Markdown without duplication."""
-    try:
-        tables = page.find_tables().tables
-    except Exception:  # Table detection is optional; never lose plain text
-        log.warning("table detection failed", exc_info=True)
-        tables = []
+    """Extract native text and convert detected tables to Markdown without duplication.
+
+    Raises RuntimeError when the ML table detector fails internally — PyMuPDF
+    reports e.g. an ONNX bad-allocation by returning None, not by raising.
+    """
+    found = page.find_tables()
+    if found is None:
+        raise RuntimeError("find_tables returned None")
+    tables = found.tables
     if not tables:
         return page.get_text("text", sort=True)
     boxes = [pymupdf.Rect(t.bbox) for t in tables]

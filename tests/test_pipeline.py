@@ -283,6 +283,27 @@ def test_bad_inputs(pipeline, tmp_path):
         pipeline.run([])
 
 
+def test_page_text_disables_table_detector_after_failure(pipeline):
+    class FakePage:
+        calls = 0
+
+        def find_tables(self):
+            FakePage.calls += 1
+            return None  # PyMuPDF returns None when the ML detector fails (e.g. ONNX bad allocation)
+
+        def get_text(self, *args, **kwargs):
+            return "plain page text"
+
+    extractor = pipeline.extractor
+    extractor._tables_ok = True
+    try:
+        assert extractor._page_text(FakePage()) == "plain page text"
+        assert extractor._page_text(FakePage()) == "plain page text"
+        assert FakePage.calls == 1  # detector is not retried on later pages
+    finally:
+        extractor._tables_ok = True
+
+
 def test_pdf_table_has_no_phantom_columns(pipeline, tmp_path):
     doc = pymupdf.open()
     page = doc.new_page()
